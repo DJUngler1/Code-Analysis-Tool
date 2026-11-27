@@ -1,8 +1,10 @@
-"""The threat model of the analysed project: asked once, drafted by the reasoning model, confirmed by the user.
+"""The threat model of the analysed project: written (or drafted by the reasoning model) and confirmed by the user.
 
-Whether a security finding matters depends on facts the finding does not show: which data an attacker
-controls, and what is shipped. Step 6 therefore gets a threat model of the project. The tool looks for it
-before step 2 (and before step 6 with --evaluate), in this order:
+Whether a security finding matters depends on facts the finding does not show: who can reach the software,
+which data an attacker controls, what the code does with it, which protection is in place, and what is
+shipped. Step 6 therefore gets a threat model of the project, with the eight sections of SECTIONS (what
+belongs in each: README.md, "Threat model (before step 2)"). The tool looks for it before step 2 (and before
+step 6 with --evaluate), in this order:
 
 1. <project>/.code-analysis/threat-model.md, committed to the project. It counts as confirmed (step 1 only
    accepts a clean working tree). Meant for CI, where nobody can answer questions.
@@ -11,12 +13,13 @@ before step 2 (and before step 6 with --evaluate), in this order:
    model. A text changed after its confirmation must be confirmed again.
 
 If there is none, [llm.threat_model] create decides how it is made:
+- "manual" (the default): the tool writes a template with a hint per section; the user writes the threat
+  model and confirms it. No model is involved.
 - "generate": the user answers three questions. The reasoning model of [llm.report] writes a draft from the
   answers, the facts of step 1 and the project's README, SECURITY.md and docs/ (prompt threat_model.md,
   request and answer in threat-model-request.json). The user reads the draft, corrects it in an editor and
-  confirms it in the terminal.
-- "manual": the tool writes a template with the three questions as hints; the user writes the threat model
-  and confirms it. No model is involved.
+  confirms it in the terminal. The model does not see the code: on the OWASP Benchmark its draft named
+  sinks as untrusted inputs and folders that are not shipped as shipped, so it is no longer the default.
 Users can also write the file themselves at any time: committed to the project (used as it is), or in the
 results folder (confirmed once in the terminal). Without a terminal (CI, piped input) and without a confirmed
 threat model the tool stops with a hint.
@@ -53,25 +56,39 @@ QUESTIONS = (
                          "boundaries)"),
     ("shipping", "3. What is shipped, and what is not? (e.g. tests, build tools and examples are not shipped)"),
 )
-# Fields of the model's answer: key, heading in threat-model.md, list or text.
+# Sections of threat-model.md (fields of the model's answer): key, heading, list or text. What belongs in each
+# section is described in README.md ("Threat model (before step 2)"); keep both in line.
 SECTIONS = (
     ("software", "Software and use", False),
     ("untrusted_inputs", "Untrusted inputs (trust boundaries)", True),
     ("trusted_inputs", "Not attacker-controlled", True),
+    ("operations", "Security-relevant operations", True),
+    ("controls", "Security controls", True),
     ("shipped", "Shipped", True),
     ("not_shipped", "Not shipped", True),
     ("assumptions", "Assumptions to check", True),
 )
 # Hints of the template ([llm.threat_model] create = "manual"), as HTML comments the models do not see.
 TEMPLATE_HINTS = {
-    "software": QUESTIONS[0][1],
-    "untrusted_inputs": QUESTIONS[1][1] + " Name the kind of data, where it comes from and which part of the "
-                                          "project reads it.",
-    "trusted_inputs": "Inputs that are not attacker-controlled, e.g. arguments a developer passes through the API "
-                      "of a library.",
-    "shipped": QUESTIONS[2][1] + " Folders or modules that are shipped.",
-    "not_shipped": "Folders or modules that are not shipped, e.g. tests, examples, build tools, CI.",
-    "assumptions": "Anything you are not sure about (optional).",
+    "software": QUESTIONS[0][1] + " Who can reach it (anyone on the internet, logged-in users, local users, "
+                                  "programmers calling its API), and how (HTTP, files, command line, API)?",
+    "untrusted_inputs": QUESTIONS[1][1] + " Only where data comes in (the sources): the kind of data, where it "
+                                          "comes from and which part of the project reads it. Where the data goes "
+                                          "(SQL, commands, files, HTML) belongs under Security-relevant operations.",
+    "trusted_inputs": "Data that is not attacker-controlled, and why, e.g. arguments a developer passes through the "
+                      "API of a library, configuration files shipped with the application, data the application "
+                      "creates itself.",
+    "operations": "What the software does that an attacker could abuse, with the system it uses: database queries, "
+                  "operating system commands, file paths, LDAP or XPath queries, HTML output, deserialization, "
+                  "outgoing requests. And what cryptography, hashes, random numbers, cookies and the session are "
+                  "used for, e.g. random numbers for game logic only, hashes that protect stored passwords.",
+    "controls": "Protection the project uses, and where: authentication, input validation, output encoding or "
+                "templates that escape HTML, parameterized queries or an ORM, TLS, sandboxing. Also what is missing "
+                "(e.g. no authentication). Describe the project, never single findings or which code is safe.",
+    "shipped": QUESTIONS[2][1] + " What reaches the users: the build artifact and the folders or modules in it.",
+    "not_shipped": "Folders or modules that are not shipped, e.g. tests, examples, build tools, CI, documentation. "
+                   "A folder is either shipped or not shipped, never both.",
+    "assumptions": "Anything you are not sure about; \"none\" if there is nothing.",
 }
 SCHEMA = {
     "type": "object",
@@ -215,9 +232,12 @@ def collect_docs(project: Path, budget: int) -> tuple[str, list[dict], int]:
 
 def render_template(name: str, limit: int) -> str:
     """The empty threat model to write by hand ([llm.threat_model] create = "manual")."""
-    lines = [f"<!-- Threat model of {name}, written by you. Answer below each heading, concretely (modules, folders, "
-             "file formats, protocols), one line per list item. The comments are not passed to the models; the "
-             f"security decisions of step 6 see the rest, at most {limit} characters. -->", "",
+    lines = [f"<!-- Threat model of {name}, written by you. Answer below each heading with facts about the project, "
+             "concretely (modules, folders, file formats, protocols, libraries), one line per list item. Describe "
+             "the project, not single findings, and give no instructions to the models. What belongs in each "
+             "section: README.md of the Code-Analysis-Tool, \"Threat model (before step 2)\". The comments are not "
+             f"passed to the models; the security decisions of step 6 see the rest, at most {limit} characters. -->",
+             "",
              f"# Threat model: {name}"]
     for key, heading, is_list in SECTIONS:
         lines += ["", f"## {heading}", "", f"<!-- {TEMPLATE_HINTS[key]} -->"] + (["- "] if is_list else [])
@@ -292,7 +312,8 @@ class _Session:
         name = self.project.name if self.project else self.folder.name
         path.write_text(render_template(name, self.config.threat_model.context_chars), encoding="utf-8")
         self.out(f"No confirmed threat model for this project yet. A template is ready for you to fill in: {path}\n"
-                 "(It is written by hand because [llm.threat_model] create = \"manual\" in code-analysis.toml.)")
+                 "What belongs in it: README.md of the Code-Analysis-Tool, \"Threat model (before step 2)\". To commit "
+                 f"it to the project instead, write it as {PROJECT_FILE}.")
         info = {"status": DRAFT, "created": self.now().isoformat(timespec="seconds"), "written_by": "user"}
         _write_json(self.folder / INFO, info)
         return info

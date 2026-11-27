@@ -96,7 +96,21 @@ def test_settings_per_area_and_input_limits(tmp_path):
     assert {body["keep_alive"] for body in chats} == {"2m"}
     items = read(run / "step6-llm-evaluation" / "security" / "items.json")["items"]
     assert items[0]["data"]["message"] == "SQL built…"  # message_chars = 10
-    assert "- Models (reports, Security): think high" in (run / "audit.md").read_text()
+    audit = (run / "audit.md").read_text()
+    assert "- Models (reports, Security): think high" in audit
+    assert "- Code of the security findings: 2 lines before and after the finding; at most 400 characters." in audit
+
+
+def test_audit_names_call_excerpts(tmp_path):
+    config = tmp_path / "code-analysis.toml"
+    config.write_text('[llm.input]\nsecurity_excerpt = "calls"\ncall_depth = 3\ncode_chars = 3000\n'
+                      "strip_comments = true\n")
+    run = make_run(tmp_path)
+    result, _, _ = evaluate(run, settings=settings_for(config))
+    assert result.complete, result.errors
+    assert ("- Code of the security findings: the function with the finding (up to 3 lines after it) and the "
+            "functions called there, also in other files, 3 levels deep; at most 3000 characters, without "
+            "comments.") in (run / "audit.md").read_text()
 
 
 def test_order_decisions_first_then_reports(tmp_path):

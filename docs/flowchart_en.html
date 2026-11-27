@@ -69,15 +69,15 @@
     </div>
     <div class="tp-col">
       <div class="tp-n d"><b>No threat model yet: create = ?</b><span>[llm.threat_model] in code-analysis.toml</span></div>
-      <div class="tp-n"><span class="lb">"generate" (default)</span><b>3 questions → draft by the reasoning model</b><span>From the answers, README, SECURITY.md, docs/</span></div>
-      <div class="tp-n"><span class="lb">"manual"</span><b>Template → written by the user</b><span>Headings, the 3 questions as hints · no model</span></div>
+      <div class="tp-n"><span class="lb">"manual" (default)</span><b>Template → written by the user</b><span>The 8 headings, a hint per section · no model</span></div>
+      <div class="tp-n"><span class="lb">"generate"</span><b>3 questions → draft by the reasoning model</b><span>From the answers, README, SECURITY.md, docs/ (not the code)</span></div>
     </div>
     <div class="tp-col">
-      <div class="tp-n"><b>User reads, corrects, confirms</b><span>In an editor, then confirm in the terminal</span></div>
+      <div class="tp-n"><b>User writes or corrects, checks, confirms</b><span>In an editor, with the checklist in the README · then confirm in the terminal</span></div>
       <div class="tp-n"><b>Copy into the run folder</b><span>Step 6 uses it for the security decisions and reports</span></div>
     </div>
   </div>
-  <p class="tp-note">The 3 questions: What kind of software is it, and how is it used? Where does untrusted data come in? What is shipped, and what is not?</p>
+  <p class="tp-note">The 8 sections: software and use · untrusted inputs · not attacker-controlled · security-relevant operations · security controls · shipped · not shipped · assumptions to check (README, "Threat model")</p>
 </div>
 <div class="tp-ar">↓</div>
 

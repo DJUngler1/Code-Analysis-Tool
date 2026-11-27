@@ -28,7 +28,7 @@ SOURCE_SUFFIXES = (".c", ".cpp", ".cc", ".cxx", ".c++")
 HEADER_SUFFIXES = (".h", ".hpp", ".hh", ".hxx", ".ipp", ".inl", ".tpp")
 SUFFIXES = SOURCE_SUFFIXES + HEADER_SUFFIXES
 STYLE = "{BasedOnStyle: LLVM, ColumnLimit: 100, IndentWidth: 4, AccessModifierOffset: -4, SortIncludes: false}"
-BASE_CHECKS = "-*,bugprone-*,cert-*,clang-analyzer-*,performance-*"
+BASE_CHECKS = "-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,readability-*"
 MODERN_CHECKS = f"{BASE_CHECKS},modernize-*"
 PRE_CXX11 = frozenset({"c++98", "c++03", "gnu++98", "gnu++03"})
 FALLBACK_FLAGS = {"c": ["-std=c11"], "cpp": ["-std=c++17"]}

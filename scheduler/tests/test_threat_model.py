@@ -1,14 +1,15 @@
 """The project's threat model: lookup, questions, draft by the reasoning model, confirmation, copy into a run."""
 
 import json
+import re
 
 import pytest
 from evaluation_data import REPORT_MODEL, FakeClient, FakeOllama
 
 from scheduler.config import Settings
 from scheduler.evaluation.threat import run_threat_model
-from scheduler.threat_model import (PROJECT_FILE, ThreatModel, ThreatModelError, collect_docs, copy_to_run, digest,
-                                    ensure_threat_model, find, project_facts)
+from scheduler.threat_model import (PROJECT_FILE, SECTIONS, ThreatModel, ThreatModelError, collect_docs, copy_to_run,
+                                    digest, ensure_threat_model, find, project_facts, render_template)
 
 from conftest import REPOSITORY
 
@@ -16,6 +17,16 @@ from conftest import REPOSITORY
 def settings_for(tmp_path, config_file=REPOSITORY / "code-analysis.toml"):
     return Settings(projects_dir=None, host_home=None, ollama_base_url="http://ollama.invalid",
                     output_dir=tmp_path / "results", config_file=config_file)
+
+
+def generate_settings(tmp_path):
+    """The repository's configuration with create = "generate" (the default is "manual")."""
+    text = (REPOSITORY / "code-analysis.toml").read_text()
+    changed, count = re.subn(r'^create = "manual"', 'create = "generate"', text, flags=re.MULTILINE)
+    assert count == 1
+    config = tmp_path / "generate.toml"
+    config.write_text(changed)
+    return settings_for(tmp_path, config)
 
 
 def make_project(tmp_path):
@@ -55,7 +66,7 @@ class Script:
 def ensure(tmp_path, project, *, interactive=True, ask=None, fake=None, settings=None, out=None):
     fake = fake or FakeOllama()
     lines = out if out is not None else []
-    model = ensure_threat_model(project, settings or settings_for(tmp_path), folder=tmp_path / "results" / "game",
+    model = ensure_threat_model(project, settings or generate_settings(tmp_path), folder=tmp_path / "results" / "game",
                                 facts={"languages": {"primary": "Java"}}, interactive=interactive,
                                 client=FakeClient(fake), ask=ask or Script(), out=lines.append)
     return model, fake, "\n".join(lines)
@@ -102,6 +113,7 @@ def test_questions_draft_and_confirmation(tmp_path):
     text = (folder / "threat-model.md").read_text()
     assert model.text == text and model.source == "results"
     assert "# Threat model: game" in text and "## Untrusted inputs (trust boundaries)" in text
+    assert "## Security-relevant operations" in text and "## Security controls" in text
     assert "software text." in text and "- indentation" in text  # the fake's answer, rendered
     info = json.loads((folder / "threat-model.json").read_text())
     assert info["status"] == "confirmed" and info["sha256"] == digest(text)
@@ -109,7 +121,7 @@ def test_questions_draft_and_confirmation(tmp_path):
                                "untrusted_inputs": "Image files of players", "shipping": "(no answer)"}
     assert [entry["file"] for entry in info["documentation"]] == ["README.md", "SECURITY.md", "docs/guide.md"]
     (endpoint, body), = [request for request in fake.requests if request[0] == "/api/chat"]
-    assert body["model"] == REPORT_MODEL and body["format"]["required"][0] == "software"
+    assert body["model"] == REPORT_MODEL and body["format"]["required"] == [key for key, _, _ in SECTIONS]
     user = body["messages"][1]["content"]
     assert "A game library\nfor desktop and Android" in user and "===== README.md =====" in user
     assert '"primary": "Java"' in user
@@ -209,6 +221,26 @@ def test_manual_threat_model_from_the_template(tmp_path):
     assert "has no content yet (only headings)" in out and "Please answer c or a." in out
     info = json.loads((path.parent / "threat-model.json").read_text())
     assert info["status"] == "confirmed" and info["written_by"] == "user"
+
+
+def test_manual_is_the_default(tmp_path):
+    from scheduler.evaluation.config import ThreatModelConfig, load_config
+
+    assert ThreatModelConfig().create == "manual"
+    assert load_config(REPOSITORY / "code-analysis.toml").threat_model.create == "manual"
+    with pytest.raises(ThreatModelError, match="aborted"):  # no questions, no model: the template, then abort
+        ensure(tmp_path, make_project(tmp_path), ask=Script("a"), settings=settings_for(tmp_path))
+    assert (tmp_path / "results" / "game" / "threat-model.md").read_text() == render_template("game", 2500)
+
+
+def test_the_template_has_the_eight_sections_with_hints():
+    text = render_template("game", 2500)
+    headings = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+    assert headings == [heading for _, heading, _ in SECTIONS] == [
+        "Software and use", "Untrusted inputs (trust boundaries)", "Not attacker-controlled",
+        "Security-relevant operations", "Security controls", "Shipped", "Not shipped", "Assumptions to check"]
+    assert text.count("<!--") == len(SECTIONS) + 1  # one hint per section and the introduction
+    assert "belongs under Security-relevant operations" in text and "never both" in text
 
 
 def test_an_empty_template_in_the_project_does_not_count(tmp_path):

@@ -126,8 +126,10 @@ areas = ["security", "code_quality", "test_quality"]  # areas to evaluate; leave
 # Smaller values make requests smaller and faster, but the models see less.
 [llm.input]
 message_chars = 300             # characters of a finding's message (or an advisory's summary) the models see
-code_chars = 3000               # characters of the code excerpt around a finding (OWASP Benchmark: the longest excerpt with 30 lines has 2893)
-code_context_lines = 30         # lines of code before and after the finding in the excerpt (OWASP Benchmark: 30 lines reach the start of the method in 70 % of the findings; 60 lines (99 %) filled the memory with pplx-decider-flash)
+code_chars = 3000               # characters of the code a model sees per finding; for "calls" the function and the called functions together (OWASP Benchmark: median 1691, the helper method complete in 97 %)
+code_context_lines = 10         # lines of code before and after the finding; with security_excerpt = "calls" only for findings outside a function and for code quality
+security_excerpt = "calls"      # code of a security finding: "lines" (code_context_lines around it) or "calls" (the function with the finding up to 3 lines after it and the functions called there, also in other files)
+call_depth = 2                  # "calls": levels of called functions (1 = only those called by the finding's function), at most 5
 strip_comments = true           # leave comments out of the code the models see (line numbers stay); for benchmarks whose comments tell which code is safe, false for real projects
 group_samples = 5               # sample locations per group of findings (code quality and security groups)
 group_samples_with_code = 3     # how many of these samples include a code excerpt (at most group_samples)
@@ -187,11 +189,12 @@ chars_per_token = 2.5          # estimate used to fit entries into num_ctx; lowe
 [llm.report.test_quality]
 # num_predict = 8192           # e.g. longer answers for the test assessments
 
-# Threat model of the project (before step 2, see README "Threat model"): what an attacker controls and what
-# is shipped. The security decisions and reports of step 6 get the confirmed text. A threat model committed to
-# the project as .code-analysis/threat-model.md is always used as it is; the settings below only apply when a
-# project has no confirmed threat model yet.
+# Threat model of the project (before step 2; what belongs in it and how to write it: README "Threat model
+# (before step 2)"): who can reach the software, what an attacker controls, what the code does with it, which
+# protection is in place and what is shipped. The security decisions and reports of step 6 get the confirmed
+# text. A threat model committed to the project as .code-analysis/threat-model.md is always used as it is; the
+# settings below only apply when a project has no confirmed threat model yet.
 [llm.threat_model]
-create = "generate"            # "generate": you answer three questions, the reasoning model of [llm.report] drafts it from them and the project's README, SECURITY.md and docs/, you correct and confirm it; "manual": the tool writes a template, you write the threat model yourself and confirm it (no model)
+create = "manual"              # "manual": the tool writes a template with a hint per section, you write the threat model and confirm it (no model); "generate": you answer three questions, the reasoning model of [llm.report] drafts it from them and the project's README, SECURITY.md and docs/ (not the code), you correct and confirm it. On the OWASP Benchmark the draft of gpt-oss:20b named sinks as inputs and wrong folders as shipped
 docs_kib = 24                  # KiB of README, SECURITY.md and docs/ the reasoning model reads for the draft (less if num_ctx is smaller); only for "generate"
 context_chars = 2500           # characters of the confirmed threat model the security decisions and reports see; longer ones are cut (each decision request repeats it per question: for libgdx up to about 1200 characters cost no extra requests)

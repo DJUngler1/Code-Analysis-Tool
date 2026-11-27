@@ -26,6 +26,8 @@ from pathlib import Path, PurePosixPath
 
 from scheduler.acceptance.filetree import SKIP_DIRS
 from scheduler.config import Settings
+from scheduler.java_build import (CACHE_DIRS, CLASSPATH_FILE, GRADLE_INIT_SCRIPT, build_command, build_env,
+                                  compiled_classpath, java_build_roots)
 from scheduler.linting.docker import DockerError
 from scheduler.linting.languages.csharp import build_targets
 from scheduler.linting.model import CommandResult, Status
@@ -82,19 +84,6 @@ _IMPACT_ORDER = ("BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO")
 _SEVERITIES = {"BLOCKER": "error", "HIGH": "error", "CRITICAL": "error", "MEDIUM": "warning", "MAJOR": "warning",
                "LOW": "note", "MINOR": "note", "INFO": "note"}
 
-GRADLE_INIT_SCRIPT = """\
-// Code-Analysis-Tool: writes each Java project's compile classpath for SonarQube.
-allprojects {
-    plugins.withId('java') {
-        def classpath = project.sourceSets.main.compileClasspath
-        def target = project.file('code-analysis-classpath.txt')
-        tasks.register('codeAnalysisClasspath') {
-            doLast { target.text = classpath.files.join('\\n') }
-        }
-    }
-}
-"""
-CLASSPATH_FILE = "code-analysis-classpath.txt"
 
 
 def run_sonarqube(ctx: AnalysisContext) -> AnalysisRun:
@@ -219,7 +208,7 @@ def _analyse(ctx: AnalysisContext, run: AnalysisRun, api: SonarApi, token: str) 
         run.status = Status.PARTIAL if degraded else Status.OK
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
-        for cache in ("m2", "gradle-home"):
+        for cache in CACHE_DIRS:
             shutil.rmtree(sonar_dir / cache, ignore_errors=True)
 
 
@@ -283,7 +272,7 @@ def analysis_properties(ctx: AnalysisContext, key: str) -> dict[str, str]:
     }
     if "C#" in ctx.languages:
         # Compiler and .NET analyzer warnings (CS..., CA...) are imported by
-        # default; dotnet format reports the analyzer fixes in step 2 already.
+        # default; step 2 reports them already (.NET analyzers, mode Recommended).
         properties["sonar.cs.roslyn.ignoreIssues"] = "true"
     if "Python" in ctx.languages:
         version = python_version(ctx.project, ctx.manifests("Python"))
@@ -310,25 +299,11 @@ def _build_java(ctx: AnalysisContext, run: AnalysisRun, workspace: Path, sonar_d
     init_script.write_text(GRADLE_INIT_SCRIPT, encoding="utf-8")
     for index, (root, tool) in enumerate(roots, start=1):
         directory = workspace / root
-        if tool == "maven":
-            launcher = ["sh", "./mvnw"] if (directory / "mvnw").is_file() else ["mvn"]
-            command = [*launcher, "-B", "-q", "-DskipTests", f"-Dmaven.repo.local={sonar_dir / 'm2'}",
-                       "compile", "dependency:build-classpath", f"-Dmdep.outputFile={CLASSPATH_FILE}"]
-        else:
-            launcher = ["sh", "./gradlew"] if (directory / "gradlew").is_file() else ["gradle"]
-            command = [*launcher, "--no-daemon", "-q", "--init-script", str(init_script),
-                       "classes", "codeAnalysisClasspath"]
-        result = _run(ctx, run, SCANNER_IMAGE, command, directory, sonar_dir, f"java-build-{index}",
-                      env={"GRADLE_USER_HOME": str(sonar_dir / "gradle-home")}, timeout=BUILD_TIMEOUT_SECONDS)
+        result = _run(ctx, run, SCANNER_IMAGE, build_command(tool, directory, sonar_dir, init_script), directory,
+                      sonar_dir, f"java-build-{index}", env=build_env(sonar_dir), timeout=BUILD_TIMEOUT_SECONDS)
         if result.exit_code != 0:
             failed.append(f"{root.as_posix() or '.'} ({tool}: {_reason(result)})")
-    binaries = sorted({path for pattern in ("**/target/classes", "**/build/classes/java/main")
-                       for path in workspace.glob(pattern) if path.is_dir()})
-    libraries: list[str] = []
-    for classpath in sorted(workspace.rglob(CLASSPATH_FILE)):
-        for entry in re.split(r"[:\n]", classpath.read_text(encoding="utf-8", errors="replace")):
-            if entry.strip().endswith(".jar") and entry.strip() not in libraries and Path(entry.strip()).is_file():
-                libraries.append(entry.strip())
+    binaries, libraries = compiled_classpath(workspace)
     if failed or not binaries:
         reason = f"build failed: {'; '.join(failed)}" if failed else "no build file (pom.xml, build.gradle)"
         degraded.append(f"Java analysed without (all) bytecode, results are less precise ({reason})")
@@ -342,19 +317,6 @@ def _build_java(ctx: AnalysisContext, run: AnalysisRun, workspace: Path, sonar_d
     if libraries:
         properties["sonar.java.libraries"] = ",".join(libraries)
     return properties
-
-
-def java_build_roots(manifests: Iterable[Path]) -> list[tuple[Path, str]]:
-    """Top-most Maven and Gradle builds: (folder relative to the project, "maven" or "gradle")."""
-    found: dict[Path, str] = {}
-    for manifest in manifests:
-        tool = "maven" if manifest.name == "pom.xml" else "gradle"
-        found.setdefault(manifest.parent, tool)
-    roots: list[tuple[Path, str]] = []
-    for folder in sorted(found, key=lambda path: (len(path.parts), path.as_posix())):
-        if not any(folder.is_relative_to(root) for root, _ in roots):
-            roots.append((folder, found[folder]))
-    return roots
 
 
 # --- scanners ---------------------------------------------------------------------

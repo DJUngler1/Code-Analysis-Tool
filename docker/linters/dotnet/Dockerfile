@@ -10,8 +10,10 @@ ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_CLI_HOME=/tmp/home \
     NUGET_PACKAGES=/tmp/nuget
 RUN mkdir -p /opt/code-analysis \
-    && printf 'dotnet format\t.NET SDK %s, dotnet format %s\n' "$(dotnet --version)" "$(dotnet format --version | head -n 1)" \
-        > /opt/code-analysis/versions.tsv
+    && { \
+        printf 'dotnet format\t.NET SDK %s, dotnet format %s\n' "$(dotnet --version)" "$(dotnet format --version | head -n 1)"; \
+        printf '.NET analyzers\t.NET SDK %s, AnalysisLevel latest, AnalysisMode Recommended\n' "$(dotnet --version)"; \
+    } > /opt/code-analysis/versions.tsv
 
 # Caches created while building belong to root, but the containers run as the
 # host user: start every run with an empty, writable /tmp.

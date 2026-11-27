@@ -70,9 +70,11 @@ class ToolSession:
         env: Mapping[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         label: str | None = None,
+        image: str | None = None,
     ) -> CommandResult:
+        """Run a command in the tool's image (or in `image`, e.g. a build image) and keep its output."""
         result = self.ctx.runner.run(
-            self.image,
+            image or self.image,
             command,
             workdir=workdir or self.ctx.project,
             mounts=self.ctx.mounts,

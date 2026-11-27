@@ -123,6 +123,9 @@ def test_java(workspace, runner):
     assert "import java.util.Map" not in text and "  private int unused;" in text  # Google style, 2 spaces
     pmd = next(run for run in result.tool_runs if run.tool == "pmd")
     assert any("java-17" in note for note in pmd.notes)
+    # Compiled on a copy with Maven (code-analysis/test-java) for PMD's type information.
+    assert "type information from the maven build: 1 bytecode folder(s), 0 libraries" in pmd.notes
+    assert not (root / "target").exists()
 
 
 def test_csharp(workspace, runner):
@@ -132,12 +135,17 @@ def test_csharp(workspace, runner):
         ".editorconfig": "root = true\n[*.cs]\nindent_size = 2\ncsharp_new_line_before_open_brace = none\n",
         ".gitignore": "bin/\nobj/\n",
         "Program.cs": "using System;\nnamespace App {\nclass Program {\n  static void Main() {\n"
-                      "    try { Run(); } catch (Exception e) { throw e; }\n  }\n  static void Run() { }\n}\n}\n",
+                      "    try { Run(); } catch (Exception e) { throw e; }\n  }\n  static void Run() { }\n"
+                      "  static string F(int x) { return string.Format(\"{0}\", x); }\n}\n}\n",
     })
     result = lint(root, workspace, runner)
     assert result.complete
     fixed = [finding for finding in result.findings if finding.rule == "CA2200"]
     assert fixed and fixed[0].fixed
+    # Only in the mode "Recommended": the .NET analyzers during dotnet build on a copy.
+    analyzers = next(run for run in result.tool_runs if run.tool == ".NET analyzers")
+    assert analyzers.status is Status.OK
+    assert ("CA1305", "Program.cs") in {(finding.rule, finding.file) for finding in analyzers.findings}
     text = (root / "Program.cs").read_text()
     assert "namespace App\n{" in text  # .editorconfig ignored: default Allman braces
     assert (root / ".editorconfig").read_text().startswith("root = true")

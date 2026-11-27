@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from scheduler.dependencies.model import SEVERITIES as DEPENDENCY_SEVERITIES
+from scheduler.evaluation.code import MAX_SOURCE_BYTES, VENDORED_FOLDERS, CallExcerpts, strip_comments
 from scheduler.evaluation.config import InputConfig
 from scheduler.testing.sources import OTHER_FOLDERS, TEST_FOLDERS
 
@@ -41,12 +42,9 @@ TESTS_DIR = "step5-tests"
 EVALUATION_DIR = "step6-llm-evaluation"
 
 # The limits of what the models see are in InputConfig ([llm.input] in code-analysis.toml).
-MAX_SOURCE_BYTES = 2_000_000  # larger source files are not read for code excerpts
 GROUP_MESSAGE_CHARS = 200  # each message of a group of findings
 TEST_NAME_CHARS = 200  # each test name of a group of failed tests
 
-VENDORED_FOLDERS = {"vendor", "vendored", "third_party", "thirdparty", "third-party", "external", "extern",
-                    "node_modules", "bower_components"}
 CI_FOLDERS = {".github", ".gitlab", ".circleci", ".buildkite", ".azure-pipelines"}
 SCRIPT_FOLDERS = {"scripts", "script", "tools", "tooling", "buildsrc"}
 _TEST_FOLDERS = {folder.lower() for folder in TEST_FOLDERS}
@@ -109,6 +107,7 @@ class SourceReader:
         self.project = project.resolve() if project and project.is_dir() else None
         self.limits = limits
         self._lines: dict[str, list[str] | None] = {}
+        self._calls: CallExcerpts | None = None
 
     def lines(self, file: str | None) -> list[str] | None:
         if self.project is None or not file:
@@ -136,6 +135,17 @@ class SourceReader:
         text = "\n".join(f"{number}: {lines[number - 1].rstrip()}" for number in range(start, stop + 1))
         return clip(text, self.limits.code_chars)
 
+    def context(self, file: str | None, line: int | None, end_line: int | None = None) -> str | None:
+        """The code of a security finding ([llm.input] security_excerpt): the lines around it, or the function
+        it is in with the functions that one calls (evaluation/code.py); the lines if it is in no function."""
+        if self.limits.security_excerpt == "calls" and self.project is not None:
+            if self._calls is None:
+                self._calls = CallExcerpts(self.project, self.lines, self.limits)
+            excerpt = self._calls.excerpt(file, line, end_line)
+            if excerpt:
+                return excerpt
+        return self.snippet(file, line, end_line)
+
     def declarations(self, file: str) -> str | None:
         """The file's classes and functions, so the model sees what it does."""
         lines = self.lines(file)
@@ -143,70 +153,6 @@ class SourceReader:
             return None
         found = [line.strip() for line in lines if _DECLARATION.match(line)]
         return clip("\n".join(found), self.limits.declaration_chars) if found else None
-
-
-# [llm.input] strip_comments: languages with // and /* */ comments, and with # comments.
-C_LIKE_SUFFIXES = {".java", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".cs", ".js", ".jsx", ".mjs",
-                   ".cjs", ".ts", ".tsx", ".mts", ".cts", ".rs", ".kt", ".kts", ".scala", ".go", ".swift", ".groovy",
-                   ".gradle"}
-HASH_SUFFIXES = {".py", ".pyi"}
-# Languages whose single quotes delimit strings; elsewhere 'x' is a character (or a Rust lifetime).
-SINGLE_QUOTE_STRINGS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".py", ".pyi"}
-
-
-def strip_comments(text: str, suffix: str) -> str:
-    """The source without comments (// and /* */, or # for Python); strings stay, line numbers stay.
-
-    For [llm.input] strip_comments: comments can tell a model what the code does instead of the code itself,
-    e.g. in benchmarks that explain in comments which branch is safe. Other languages stay as they are."""
-    if suffix not in C_LIKE_SUFFIXES and suffix not in HASH_SUFFIXES:
-        return text
-    hash_comments = suffix in HASH_SUFFIXES
-    string_quotes = "\"'`" if suffix in SINGLE_QUOTE_STRINGS else "\""
-    out: list[str] = []
-    index, length = 0, len(text)
-    while index < length:
-        char = text[index]
-        pair = text[index:index + 2]
-        if (hash_comments and char == "#") or (not hash_comments and pair == "//"):
-            end = text.find("\n", index)
-            index = length if end == -1 else end  # the newline itself is kept
-            continue
-        if not hash_comments and pair == "/*":
-            end = text.find("*/", index + 2)
-            stop = length if end == -1 else end + 2
-            out.append("\n" * text.count("\n", index, stop))  # keep the line numbers
-            index = stop
-            continue
-        if char in string_quotes or char == "'":
-            delimiter = text[index:index + 3] if text[index:index + 3] in ('"""', "'''") else char
-            stop = _string_stop(text, index + len(delimiter), delimiter)
-            if char not in string_quotes and stop - index > 6:
-                out.append(char)  # no character literal ('x', '\n'), e.g. a Rust lifetime: plain text
-                index += 1
-                continue
-            out.append(text[index:stop])
-            index = stop
-            continue
-        out.append(char)
-        index += 1
-    return "".join(out)
-
-
-def _string_stop(text: str, index: int, delimiter: str) -> int:
-    """Where the string ends: after its closing delimiter (escapes skipped). A string on one line that is not
-    closed ends at the end of the line; a multi-line string (triple quotes, backticks) at the end of the text."""
-    multi_line = len(delimiter) == 3 or delimiter == "`"
-    while index < len(text):
-        if text[index] == "\\":
-            index += 2
-            continue
-        if text.startswith(delimiter, index):
-            return index + len(delimiter)
-        if not multi_line and text[index] == "\n":
-            return index
-        index += 1
-    return len(text)
 
 
 def clip(text: str | None, limit: int) -> str | None:
@@ -342,7 +288,7 @@ def _static_items(area: AreaItems, findings: list[dict], reader: SourceReader, g
             "file": finding.get("file"),
             "line": finding.get("line"),
             "scope": path_scope(finding.get("file"), generated),
-            "code": reader.snippet(finding.get("file"), finding.get("line"), finding.get("end_line")),
+            "code": reader.context(finding.get("file"), finding.get("line"), finding.get("end_line")),
         }
         if duplicates:
             data["also_reported_as"] = sorted({f"{findings[index].get('tool')}: {findings[index].get('rule')}"

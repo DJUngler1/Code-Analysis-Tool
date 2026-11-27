@@ -23,6 +23,8 @@ class SarifReport:
     findings: list[Finding] = field(default_factory=list)
     # Files the tool could not process ("path: message"), e.g. PMD parse errors.
     problems: list[str] = field(default_factory=list)
+    # Results suppressed in the code (e.g. C#'s `#pragma warning disable`): counted, not findings.
+    suppressed: int = 0
 
 
 def relative_file(value: str | None, project: Path, base: Path | None = None) -> str | None:
@@ -58,6 +60,9 @@ def parse_sarif(path: Path, *, language: str, tool: str, project: Path) -> Sarif
     data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     for run in data.get("runs", []):
         for result in run.get("results", []):
+            if result.get("suppressions"):
+                report.suppressed += 1
+                continue
             location = (result.get("locations") or [{}])[0].get("physicalLocation", {})
             region = location.get("region", {})
             uri = location.get("artifactLocation", {}).get("uri")

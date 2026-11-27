@@ -1,6 +1,7 @@
 """Parsers, tested with reports recorded from real runs of the pinned tools
 (paths replaced by /work/...), see tests/fixtures/linting/."""
 
+import json
 from pathlib import Path
 
 from scheduler.linting.reports import (
@@ -100,3 +101,16 @@ def test_files_with_errors():
     assert files_with_errors(java, project=Path("/work/java"), kind="java") == ["Bad.java"]
     ruff = "error: Failed to parse bad.py:1:12: Expected a parameter\n1 file left unchanged\n"
     assert files_with_errors(ruff, project=Path("/work/py"), kind="ruff") == ["bad.py"]
+
+
+def test_sarif_results_suppressed_in_the_code_are_counted_not_reported(tmp_path):
+    project = tmp_path / "p"
+    report = tmp_path / "r.sarif"
+    location = [{"physicalLocation": {"artifactLocation": {"uri": f"file://{project}/a.cs"}, "region": {"startLine": 2}}}]
+    report.write_text(json.dumps({"runs": [{"results": [
+        {"ruleId": "CA1305", "level": "warning", "message": {"text": "m"}, "locations": location},
+        {"ruleId": "CA1304", "level": "warning", "message": {"text": "m"}, "locations": location,
+         "suppressions": [{"kind": "inSource"}]},
+    ]}]}))
+    parsed = parse_sarif(report, language="C#", tool=".NET analyzers", project=project)
+    assert [finding.rule for finding in parsed.findings] == ["CA1305"] and parsed.suppressed == 1

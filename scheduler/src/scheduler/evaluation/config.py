@@ -18,6 +18,8 @@ MAX_REQUEST_KIB = 64  # local limit of the decision endpoint (text and questions
 LLM_KEYS = ("base_url", "report_language", "areas")
 MOVED_TO_MODELS = ("timeout_seconds", "retries", "keep_alive")
 THREAT_MODEL_CREATE = ("generate", "manual")  # [llm.threat_model] create
+SECURITY_EXCERPTS = ("lines", "calls")  # [llm.input] security_excerpt
+MAX_CALL_DEPTH = 5  # [llm.input] call_depth
 # Severities of the findings (normalized by steps 2 to 4), for security_single_severity.
 SEVERITIES = ("critical", "high", "error", "medium", "warning", "low", "note", "info")
 
@@ -36,6 +38,11 @@ class InputConfig:
     # Comments left out of the code the models see (// and /* */, or # for Python; line numbers stay). For
     # benchmarks whose comments tell which code is safe; off for real projects, where comments are context.
     strip_comments: bool = False
+    # The code of a security finding: "lines" = code_context_lines around it; "calls" = the function it is in and
+    # the functions that one calls, also in other files, up to call_depth levels deep, at most code_chars together
+    # (evaluation/code.py; the lines if the finding is in no function or the language is unknown).
+    security_excerpt: str = "lines"
+    call_depth: int = 2  # "calls": levels of called functions (1 = only those called by the finding's function)
     group_samples: int = 5  # sample locations per group of findings (code quality, security)
     group_samples_with_code: int = 3  # of these, the first ones with a code excerpt
     group_messages: int = 3  # different messages per group
@@ -92,9 +99,10 @@ class ReportConfig:
 class ThreatModelConfig:
     """The project's threat model (scheduler.threat_model), if the project has no confirmed one yet."""
 
-    # "generate": three questions, the reasoning model of [llm.report] drafts it, the user corrects and confirms it;
-    # "manual": the tool writes a template, the user writes the threat model and confirms it (no model).
-    create: str = "generate"
+    # "manual": the tool writes a template, the user writes the threat model and confirms it (no model);
+    # "generate": three questions, the reasoning model of [llm.report] drafts it, the user corrects and confirms it.
+    # "manual" is the default: the drafts of the reasoning model, which does not see the code, were wrong in parts.
+    create: str = "manual"
     docs_kib: int = 24  # README, SECURITY.md and docs/ the reasoning model reads for the draft
     context_chars: int = 2500  # characters of the confirmed threat model the security decisions and reports see
 
@@ -253,6 +261,15 @@ def _input(table: dict, path: Path | None) -> InputConfig:
             values[item.name] = value
         elif item.name == "strip_comments":
             values[item.name] = flag(table, item.name, default, path, name)
+        elif item.name == "security_excerpt":
+            value = text(table, item.name, default, path, name).lower()
+            if value not in SECURITY_EXCERPTS:
+                raise ConfigFileError(f"{path}: {name}.{item.name} must be one of {', '.join(SECURITY_EXCERPTS)}.")
+            values[item.name] = value
+        elif item.name == "call_depth":
+            values[item.name] = whole_number(table, item.name, default, path, name)
+            if values[item.name] > MAX_CALL_DEPTH:
+                raise ConfigFileError(f"{path}: {name}.{item.name} must be at most {MAX_CALL_DEPTH}.")
         elif item.name == "weak_line_rate":
             values[item.name] = number(table, item.name, default, path, name, maximum=1.0)
         elif item.name == "code_context_lines":

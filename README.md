@@ -50,7 +50,7 @@ All settings are in one file, [`code-analysis.toml`](code-analysis.toml) in the 
 | `[opengrep]`, `[opengrep.rulesets.<name>]` | 3 | Active rule sets and their definitions |
 | `[tests]`, `[tests.mutation]` | 5 | Network and time limit of the test runs; scope and time limit of mutation testing |
 | `[llm]`, `[llm.decision]`, `[llm.report]` | 6 | Ollama address, report language, areas; the decision model and the reasoning model with their parameters |
-| `[llm.threat_model]` | before 2, 6 | How a missing threat model is made (`create`: drafted by the tool or written by you), how much documentation the draft reads, how much of it step 6 sees |
+| `[llm.threat_model]` | before 2, 6 | How a missing threat model is made (`create`: written by you from a template, the default, or drafted by the tool), how much documentation the draft reads, how much of it step 6 sees |
 
 ### Acceptance check (step 1)
 
@@ -78,36 +78,91 @@ Language shares are bytes of source code per language, as on GitHub. A `.h` file
 
 ### Threat model (before step 2)
 
-Whether a security finding matters depends on facts the finding does not show: which data an attacker controls, and what is shipped. Step 6 therefore gets a threat model of the project, confirmed by the user. It answers three questions:
+Whether a security finding matters depends on facts the finding does not show: who can reach the software, which data an attacker controls, what the code does with it, which protection is in place, and what is shipped. Step 6 therefore gets a threat model of the project: a short Markdown file, written, or at least checked line by line, by someone who knows the project. Only the security area of step 6 uses it, in the decision and the report prompts.
 
-1. What kind of software is this, and how is it used? (library, web server, app, CLI tool, …)
-2. Where does untrusted data come in? (the trust boundaries)
-3. What is shipped, and what is not? (tests, build tools, examples, …)
+#### What belongs in it
+
+Eight sections, with the headings of the template. Each section holds facts about the project, one line per list item, as concrete as possible: modules, folders, classes, file formats, protocols, libraries.
+
+| Section | Content | Example | Does not belong here |
+|---|---|---|---|
+| `## Software and use` | What kind of software it is, how it is deployed and used, who can reach it and how | "Java web application (WAR) in Tomcat, reachable over HTTPS by anyone on the network; no user accounts." | |
+| `## Untrusted inputs (trust boundaries)` | The sources: where attacker-controlled data comes in, and which part of the project reads it | "Query parameters, headers, cookies and body of HTTP requests to the controllers in `src/main/java/…/web`"; "Image files players load at run time, decoded in `gdx/jni/gdx2d`" | Where the data goes (queries, commands, files, HTML): those are operations |
+| `## Not attacker-controlled` | Data that is trusted, and why | "Arguments a developer passes through the library's API"; "Configuration files packaged in `src/main/resources`"; "Database contents the application creates at startup" | Single variables or findings ("`bar` in X is a constant") |
+| `## Security-relevant operations` | What the software does that an attacker could abuse, with the system it uses (the sinks); what cryptography, hashes, random numbers, cookies and the session are used for | "SQL queries on PostgreSQL through JPA and plain JDBC"; "Random numbers (`java.util.Random`) only for game logic, not for keys or tokens" | Inputs |
+| `## Security controls` | Protection the project uses, and where; also what is missing | "Thymeleaf templates escape all HTML output"; "Spring Security: every route except `/login` needs a session"; "No authentication" | Statements that particular code is safe |
+| `## Shipped` | What reaches the users: the build artifact and the folders or modules in it | "The WAR built from `src/main`"; "The modules `core` and `backends`, published to Maven Central" | |
+| `## Not shipped` | Folders and modules outside the artifact | "`src/test`, `tools/`, `scripts/`, the CI configuration" | A folder that is also under Shipped |
+| `## Assumptions to check` | What the author is not sure about | "none" | |
+
+Each section answers a question the decision model cannot answer from the finding alone:
+- **Software and use:** who can attack the software at all, and how can they reach it?
+- **Untrusted inputs, Not attacker-controlled:** can an attacker control the data that reaches the flagged code (injection, path traversal, cross-site scripting)?
+- **Security-relevant operations:** does the flagged operation matter in this project? A weak random number generator is a vulnerability for session tokens, not for the dice of a game.
+- **Security controls:** does the project have a protection the scanner does not know, e.g. templates that escape HTML?
+- **Shipped, Not shipped:** is the code or the dependency part of the product, or only of tests and the build?
+
+**Rules:**
+- **Facts about the project, not about findings.** "The XSS findings in `ReportController` are false positives" does not belong in it: that is the decision the model is asked to make, and a wrong sentence would hide every real issue it covers.
+- **No instructions to the models,** e.g. "label the findings in `legacy/` as NOISE". How to decide is defined in the prompts; the threat model provides the facts.
+- **Sources and sinks apart.** An untrusted input says where data comes from, an operation says what the software does with it. Listed as an input, "SQL statements built from user input" tells the decision model that every query contains user input.
+- **Shipped follows the build artifact,** not the folders of the repository. No folder is in both lists.
+- **Short.** The models see at most `context_chars` characters of it (default 2,500, `[llm.threat_model]` in `code-analysis.toml`); the tool prints a note when it is longer. The decision model reads it once per question: for libgdx, up to about 1,200 characters cost no extra requests, 2,500 characters made 843 instead of 632 decision requests (`max_input_kib = 20`).
+- **Up to date.** A new endpoint, input format or dependency changes the threat model. Committed to the project, it is reviewed like code.
+
+#### How to write it
+
+Recommended: someone who knows the project writes it from the template (`create = "manual"`, the default) and commits it as `.code-analysis/threat-model.md`. Work through the project in this order:
+
+1. **Build artifact → Shipped, Not shipped.** Read the build configuration: `<packaging>` and the modules in `pom.xml`, `build.gradle`, `files`, `main` and `bin` in `package.json`, the packages in `pyproject.toml`, the workspace members in `Cargo.toml`, the `*.csproj` files, a `Dockerfile`. What ends up in the artifact is shipped, the rest is not.
+2. **Entry points → Software and use, Untrusted inputs.** Search the code for where data comes in: HTTP handlers (`@WebServlet`, `@RequestMapping`/`@GetMapping`, Express or Fastify routes, Flask, FastAPI or Django views, ASP.NET controllers), `main` and the parsing of command line arguments, readers of files and network data (parsers, decoders, message consumers), and for a library its public API. Note for each who can reach it.
+3. **Operations.** The dependencies and the code show the systems: database drivers and ORMs, process execution, file system access, LDAP, XML and XPath, template engines and HTML output, deserialization, HTTP clients. Then cryptography, hashes, random numbers, cookies and the session: what are they used for?
+4. **Controls.** Frameworks and libraries that authenticate, validate, encode or bind parameters (e.g. Spring Security, OWASP ESAPI or the OWASP Java Encoder, templates that escape HTML, an ORM), where they are used, and what is missing.
+5. **Check** the text against the list below, then commit it, or confirm it in the terminal.
+
+A coding assistant that can search the repository can help with steps 1 to 4, because it reads the code, unlike the tool's draft. Use one only if the code may leave the machine, and check its result against the same list.
+
+**Checklist before confirming:**
+- [ ] Every untrusted input is a source, where data comes from, not a query, command or file the data reaches.
+- [ ] Every operation names its system; the purpose of cryptography, hashes, random numbers and cookies is stated.
+- [ ] The controls describe the project; no line says that particular code or findings are safe.
+- [ ] Shipped follows the build artifact; no folder is in both lists.
+- [ ] No instructions to the models.
+- [ ] Not longer than `context_chars`; "none" under a section without content.
+
+#### Letting the tool draft it (`create = "generate"`)
+
+If a project has no threat model, the tool asks three questions in the terminal (end an answer with an empty line). The reasoning model of `[llm.report]` writes a draft from the answers, the facts of step 1 (languages, package managers, top-level folders with their scope) and the project's `README*`, `SECURITY*` and `docs/` (up to `docs_kib`, prompt `threat_model.md`), and is unloaded again. The tool prints the path of the draft: read it, correct it in an editor, save it, and answer `c` (confirm), `r` (new answers, new draft; the previous draft is kept as `threat-model.md.previous`) or `a` (abort).
+
+This is no longer the default: the model reads the documentation, but not the code. Its draft for the OWASP Benchmark for Java (gpt-oss:20b, confirmed without corrections in a test run)
+- listed sinks as untrusted inputs ("JDBC/SQL statements constructed from user input", "System commands invoked from application code"),
+- put `scripts/`, `data/`, `results/`, `scorecard/`, `VMs/` and `tools/` under Shipped, although only the WAR built from `src/main` is shipped,
+- and listed `README.md` both under Shipped and under Not shipped.
+
+A draft therefore needs the same checklist as a threat model written by hand. Security-relevant operations and security controls usually have to be added by hand, because the documentation rarely names them.
+
+#### Where the tool looks for it
 
 After step 1 the tool looks for a confirmed threat model, in this order:
 
 1. `<project>/.code-analysis/threat-model.md`, committed to the project. It is used as it is, without confirmation in the terminal (step 1 only accepts a clean working tree, so it is committed), e.g. for CI.
-2. `<OUTPUT_DIR>/<project>/threat-model.md` with `threat-model.json`. The `.json` records the confirmation (time, SHA-256 of the text) and how the text was made. A text changed after its confirmation has to be confirmed again.
+2. `<OUTPUT_DIR>/<project>/threat-model.md` with `threat-model.json` (`<project>` as in the names of the run folders). The `.json` records the confirmation (time, SHA-256 of the text) and how the text was made. A text you put there yourself is shown once for confirmation (`c`) and used without asking after that. A text changed after its confirmation has to be confirmed again.
 
-**Writing the threat model yourself.** The threat model is a Markdown file; you can write it and put it in place yourself, with or without the tool:
-
-- **In the project:** write `.code-analysis/threat-model.md` and commit it. Every run uses it, also without a terminal. This is the way for CI and for threat models a team maintains with the code.
-- **In the results folder:** write `<OUTPUT_DIR>/<project>/threat-model.md` (`<project>` as in the names of the run folders). On the next run, the tool shows its path and asks you once to confirm it (`c`); after that it is used without asking.
-- **From the tool's template:** set `create = "manual"` in `[llm.threat_model]` of `code-analysis.toml`. If a project has no threat model, the tool writes a template with the headings and the three questions as hints (HTML comments, which the models do not see) to `<OUTPUT_DIR>/<project>/threat-model.md`; fill it in, save it and confirm it in the terminal. No model is involved.
-
-Use the headings of the template (`## Software and use`, `## Untrusted inputs (trust boundaries)`, `## Not attacker-controlled`, `## Shipped`, `## Not shipped`, `## Assumptions to check`), one line per list item, and be concrete: modules, folders, file formats, protocols. A file with headings only does not count.
-
-**Letting the tool draft it** (`create = "generate"`, the default). If a project has no threat model, the tool asks the three questions in the terminal (end an answer with an empty line). The reasoning model of `[llm.report]` writes a draft from the answers, the facts of step 1 (languages, package managers, top-level folders with their scope) and the project's `README*`, `SECURITY*` and `docs/` (up to `docs_kib`, prompt `threat_model.md`), and is unloaded again. The tool prints the path of the draft: read it, correct it in an editor, save it, and answer `c` (confirm), `r` (new answers, new draft; the previous draft is kept as `threat-model.md.previous`) or `a` (abort).
+If there is none, `create` in `[llm.threat_model]` decides what happens: with `"manual"` the tool writes the template, with the headings and a hint per section (HTML comments, which the models do not see), to `<OUTPUT_DIR>/<project>/threat-model.md`; fill it in, save it and confirm it in the terminal. With `"generate"` it writes a draft (see above). A file with headings only does not count.
 
 Without a terminal and without a confirmed threat model, the tool stops with exit code 10.
 
-Each run copies the threat model it used into its folder (`threat-model.md`, `.json`); `--evaluate` uses the project's current one. Only the security area of step 6 uses it, in the decision and the report prompts, shortened to `context_chars` (`[llm.threat_model]` in `code-analysis.toml`). The decision model reads it once per question: for libgdx, up to about 1,200 characters cost no extra requests, 2,500 characters made 843 instead of 632 decision requests (`max_input_kib = 20`).
+Each run copies the threat model it used into its folder (`threat-model.md`, `.json`); `--evaluate` uses the project's current one. Only the security area of step 6 uses it, in the decision and the report prompts, shortened to `context_chars`.
 
 ### Linters and formatters (step 2)
 
 After the project is accepted, the tool runs a fixed formatter and linter per language, as defined in [docs/linterConventions/README.md](docs/linterConventions/README.md). It covers every supported language found in the project, however small its share (e.g. a single C file in a Java/C++ project). A language is skipped in step 2 only if git knows none of its files (all of them ignored or in vendored/build folders).
 
-- **What changes in the project:** the formatters and automatic fixes change files in the project. The changes stay **uncommitted**: review them with `git diff`, then commit or discard them. Until then, step 1 rejects the project on the next run. Configuration files of the project that the tools would otherwise read (`.editorconfig`, `biome.json`, `.clang-format-ignore`) are moved out during the run and moved back afterwards.
+- **What changes in the project:** the formatters and automatic fixes change files in the project. The changes stay **uncommitted**: review them with `git diff`, then commit or discard them. Until then, step 1 rejects the project on the next run. Configuration files of the project that the tools would otherwise read (`.editorconfig`, `.globalconfig`, `biome.json`, `.clang-format-ignore`) are moved out during the run and moved back afterwards.
+- **Builds for the linters of C# and Java:** after formatting, the tool builds a copy of the project in the run folder; the project itself is not built.
+  - **C#:** `dotnet build` with the .NET analyzers of the SDK in Microsoft's mode `Recommended` (145 rules as warnings instead of the 29 dotnet format applies by default). The findings come from the compiler's SARIF logs.
+  - **Java:** the project's Maven or Gradle build compiles the code, and PMD gets the classpath (`--aux-classpath`) to resolve types.
+  - **If a build fails,** the note says so and the step continues as without the build: C# with dotnet format's results only, PMD without type information. Details: [C#](docs/linterConventions/README.md#c), [type information for PMD](docs/linterConventions/README.md#type-information-for-pmd).
 - **Generated files** (e.g. SWIG or protobuf output, minified JavaScript) are neither formatted nor linted. They are recognised by their content, see [Generated files](docs/linterConventions/README.md#generated-files).
 - **How the tools run:** each tool runs in a fresh container of its language image (`code-analysis/lint-<language>`). The scheduler starts these containers through the Docker socket. Project code that the tools execute, such as build scripts, .NET analyzers or CMake, only runs in those containers, which don't get the socket.
 - **Results** for step 6 are written to `OUTPUT_DIR/<project>/<date_time>Z/` (UTC):
@@ -238,7 +293,7 @@ The container reaches Ollama at `http://host.docker.internal:11434` (change it w
 
 ### Network
 
-All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates or NuGet packages). The OpenGrep container of step 3 has no network: its rules are part of the image. The SonarQube scanners use the network to reach the server (`http://sonarqube:9000`) and, for builds, the dependencies. The SonarQube server is published only on `127.0.0.1:9000`. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
+All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates, NuGet packages, or Maven and Gradle dependencies for the builds of C# and Java). The OpenGrep container of step 3 has no network: its rules are part of the image. The SonarQube scanners use the network to reach the server (`http://sonarqube:9000`) and, for builds, the dependencies. The SonarQube server is published only on `127.0.0.1:9000`. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
 
 ### Development
 

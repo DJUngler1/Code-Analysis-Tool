@@ -8,8 +8,8 @@ Each language uses the default style of an established formatter and linter, wit
 
 | Language | Tools | Commands, in this order |
 |---|---|---|
-| C# | dotnet format | `dotnet format` |
-| Java | google-java-format, PMD | `java -jar google-java-format-<version>-all-deps.jar --replace <files>`, then `pmd check … --use-version java-<project version>` |
+| C# | dotnet format, .NET analyzers | `dotnet format`, then `dotnet build -p:AnalysisMode=Recommended …` on a copy of the project |
+| Java | google-java-format, PMD | `java -jar google-java-format-<version>-all-deps.jar --replace <files>`, then a Maven/Gradle build of a copy and `pmd check … --use-version java-<project version> --aux-classpath=…` |
 | JavaScript, TypeScript | Biome | `biome check --write --config-path=<project>/.code-analysis-biome.json --vcs-use-ignore-file=true …` |
 | Python | Ruff | `ruff check --fix --isolated --target-version py3X`, then `ruff format --isolated --target-version py3X` |
 | C, C++ | clang-format, clang-tidy | `clang-format -i --style=…`, then `run-clang-tidy … -config=…` |
@@ -51,12 +51,37 @@ Placeholders:
 
 ## C#
 
-- **Tool:** `dotnet format`
-- **Command:** `dotnet format <target> --report <output>`, once per target:
-  - every solution file (`.sln`, `.slnx`) found in step 1;
-  - without solution files, every project file (`.csproj`).
-- **Configuration:** none. Microsoft's default .NET formatting and code-style preferences apply. The project's `.editorconfig` files are hidden during the run, including ones above the project folder inside the same git repository, because dotnet format reads those too.
+- **Tools:** `dotnet format` (formatter, and fixes of the few analyzer rules that are warnings by default), then the .NET analyzers of the SDK (linter) in Microsoft's mode `Recommended`.
+- **Targets:** every solution file (`.sln`, `.slnx`) found in step 1; without solution files, every project file (`.csproj`).
+- **Configuration:** none of the project's. The project's `.editorconfig` and `.globalconfig` files are hidden during both runs, including ones above the project folder inside the same git repository, because the tools read those too.
+
+### dotnet format
+
+- **Command:** `dotnet format <target> --report <output>`, once per target.
+- **Configuration:** Microsoft's default .NET formatting and code-style preferences.
 - **Report:** `format-report.json` lists the fixes dotnet format applied. Analyzer and code-style fixes (e.g. `CA2200`) become findings marked as fixed; pure formatting entries (`WHITESPACE`, `FINALNEWLINE`, …) are only visible in the patch.
+
+### .NET analyzers
+
+Without configuration, dotnet format applies only the few rules that are build warnings by default (29 in .NET 10). The analyzers in the SDK have more: the mode `Recommended` enables 145 rules as warnings (SDK 10.0.403, counted in its `analysislevel_10_recommended.globalconfig`). They run during a build, so the tool builds a copy of the project.
+
+- **Copy:** the files git knows, as dotnet format left them, in the run folder (`step2-linting/csharp/net-analyzers/workspace/`, deleted afterwards). The project itself is not built. The copy is made while `.editorconfig` and `.globalconfig` are hidden.
+- **Command,** once per target, in the same image as dotnet format:
+  ```bash
+  dotnet build <copy>/<target> --nologo -v q \
+    -p:AnalysisLevel=latest -p:AnalysisMode=Recommended -p:EnableNETAnalyzers=true -p:RunAnalyzersDuringBuild=true \
+    -p:TreatWarningsAsErrors=false -p:WarningsAsErrors= -p:CodeAnalysisTreatWarningsAsErrors=false \
+    -p:CustomAfterMicrosoftCommonTargets=<output>/code-analysis.targets -p:CodeAnalysisSarifDir=<output>/sarif
+  ```
+  - Properties on the command line win over the project's, so `<AnalysisMode>None</AnalysisMode>` or `<TreatWarningsAsErrors>` in a `.csproj` have no effect (tested). `AnalysisLevel=latest` gives every project the SDK's newest rules, also projects for older .NET versions.
+  - `-p:WarningsAsErrors=` is needed: with `<WarningsAsErrors>CA1305</WarningsAsErrors>` in the project, the build failed with an error `CA1305` (tested).
+  - `code-analysis.targets` sets `ErrorLog`, so the compiler writes one SARIF log per project and target framework. A global `-p:ErrorLog=…` would be one file for all projects; `$(MSBuildProjectName)` in it is not resolved (tested).
+- **Findings:** the results of all SARIF logs, each once (multi-targeting reports a finding per framework).
+  - Only Microsoft's diagnostics: `CA…` (.NET analyzers), `CS…` (compiler warnings), `IDE…` (code style), `SYSLIB…`. Findings of analyzer packages the project references (StyleCop `SA…`, Roslynator `RCS…`, …) are left out and counted in a note.
+  - Left out and counted as well: findings suppressed in the code (`#pragma warning disable`, `[SuppressMessage]`; marked in the SARIF log) and findings in files the build generates (`bin/`, `obj/`).
+  - Code-style rules (`IDE…`) stay off: they only run if the `.editorconfig` raises them to warnings, and it is hidden.
+- **If the build fails:** the status of `.NET analyzers` is `skipped`, the note names the failed targets, and only dotnet format's results remain, as without the analyzers. If only some targets fail, the status is `partial`.
+- **Network:** the build restores the NuGet packages. MSBuild runs the project's own build logic; it only runs in the container.
 
 ## Java
 
@@ -75,6 +100,19 @@ Placeholders:
   - PMD uses its built-in `quickstart` rule set.
 - **Excluded files:** every `target/` and `build/` folder, including those of sub-modules (Maven/Gradle build output), and [generated files](#generated-files) (`--exclude-file-list`).
 - **Report:** `pmd.sarif` lists the findings and the files PMD could not parse. Those files are listed in the tool's report, and the status is `partial`.
+
+### Type information for PMD
+
+PMD resolves types with the project's classpath; without it, „Not providing the correct auxClasspath might result in false positives or negatives for some rules“ (PMD documentation, Java support). Before PMD, the tool therefore compiles a copy of the project:
+
+- **Copy:** the files git knows, as google-java-format left them, in the run folder (`step2-linting/java/pmd/build/workspace/`). The project itself is not built.
+- **Build:** the top-most Maven and Gradle builds, with the same commands as step 3 (`scheduler/src/scheduler/java_build.py`): Maven `-DskipTests compile dependency:build-classpath`, Gradle `classes` plus a task that writes the compile classpath. Wrappers (`mvnw`, `gradlew`) are used if the project has them.
+- **Image:** `code-analysis/test-java` (JDK 21, Maven, Gradle; the image of step 5), not the JDK 27 of the PMD image, because older Gradle versions do not run on the newest JDK.
+- **PMD** gets `--aux-classpath=file:<output>/aux-classpath.txt` with the bytecode folders (`target/classes`, `build/classes/java/main`) and the libraries of the classpath. The JDK's own classes come from the JDK PMD runs on, as without a classpath; PMD's warning about this is switched off (`PMD_JAVA_DISABLE_AUX_CLASSPATH_WARNINGS`).
+- **If the build fails** (or there is no `pom.xml`/`build.gradle`): PMD runs without `--aux-classpath`, as before, and the note says so. If only part of the build fails, PMD gets what was compiled.
+- **Afterwards** the copy, its bytecode and the dependency caches are deleted; the build logs stay (`build-<n>.stdout.txt`).
+- **Network:** the build downloads the dependencies. Maven and Gradle run the project's build logic and plugins; they only run in the container.
+- **Measured** on two small examples (`MissingOverride` and `UseCollectionIsEmpty`/`LooseCoupling` with a Guava type): the same findings with and without the classpath. The difference has not been measured on real projects.
 
 ### Java version for PMD
 
@@ -149,14 +187,14 @@ C, and C++ before C++11:
 
 ```bash
 run-clang-tidy -p <database> \
-  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*'}"
+  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,readability-*'}"
 ```
 
 C++11 and later additionally enable `modernize-*`:
 
 ```bash
 run-clang-tidy -p <database> \
-  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,modernize-*'}"
+  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,readability-*,modernize-*'}"
 ```
 
 - **Language standard:** taken per file from the `-std=` flag in the compilation database. C files and C++ files with `c++98`/`c++03` get the first list; C++ files without a flag get the second, because clang's default is C++17. Each group gets its own database with only its entries, and `run-clang-tidy` (part of clang-tidy) runs it in parallel.
@@ -195,9 +233,10 @@ The analysed project's configuration files are always ignored:
 
 | Tool | Project configuration | How it is ignored |
 |---|---|---|
-| dotnet format | `.editorconfig` | file hidden during the run |
+| dotnet format, .NET analyzers | `.editorconfig`, `.globalconfig` | files hidden during the runs; the copy for the build has none |
+| .NET analyzers | `<AnalysisMode>`, `<AnalysisLevel>`, `<TreatWarningsAsErrors>`, `<WarningsAsErrors>` in project files | MSBuild properties on the command line |
 | google-java-format | none | – |
-| PMD | none | – |
+| PMD | none (the build of the copy uses the project's `pom.xml`/`build.gradle`) | – |
 | Biome | `biome.json`, `biome.jsonc` (including nested ones) | files hidden during the run; the tool's own file is passed with `--config-path` |
 | Biome | `.editorconfig` | not read with the tool's configuration |
 | Ruff | `pyproject.toml` (`[tool.ruff]`), `ruff.toml`, `.ruff.toml` | `--isolated` |
@@ -212,7 +251,8 @@ The analysed project's configuration files are always ignored:
 Exception: Biome reads the project's `.gitignore` files, so that folders git ignores, such as build output, are not formatted.
 
 Some project settings can't be ignored without editing project files:
-- analyzer settings in .NET project files (`<AnalysisMode>`, `<AnalysisLevel>`, `<EnforceCodeStyleInBuild>`) and analyzer packages (StyleCop, Roslynator, Sonar, Meziantou, NetAnalyzers) – noted in the report with the file;
+- analyzer settings in .NET project files (`<AnalysisMode>`, `<AnalysisLevel>`, `<EnforceCodeStyleInBuild>`) and analyzer packages (StyleCop, Roslynator, Sonar, Meziantou, NetAnalyzers) for dotnet format – noted in the report with the file;
+- `<NoWarn>` in .NET project files for the .NET analyzers: overriding it would also remove the SDK's own entries – noted in the report with the file;
 - the `[lints]` or `[workspace.lints]` table in `Cargo.toml` – noted in the report;
 - suppressions in the code itself, such as `// NOLINT`, `// NOPMD`, `# noqa` or `#[allow(...)]` – they belong to the code; only clang-tidy reports how many findings `NOLINT` suppressed.
 
@@ -221,7 +261,8 @@ Some project settings can't be ignored without editing project files:
 | Tool | Version | Image (`docker/linters/…`) |
 |---|---|---|
 | clang-format, clang-tidy | 22.1.8 | `cpp`: `debian:trixie-slim`, with CMake 3.31.6, Conan 2.34.0, vcpkg 2026.10.16 |
-| .NET SDK (`dotnet format`) | 10.0.403 | `dotnet`: `mcr.microsoft.com/dotnet/sdk:10.0.403` |
+| .NET SDK (`dotnet format`, .NET analyzers) | 10.0.403 | `dotnet`: `mcr.microsoft.com/dotnet/sdk:10.0.403` |
+| Java build for PMD (Maven, Gradle) | Maven 3.9.16, Gradle 9.9.1, JDK 21 | `docker/tests/java`: `eclipse-temurin:21-jdk-noble` (the image of step 5) |
 | google-java-format | 2.0.0 | `java`: `eclipse-temurin:27-jdk` (the newest JDK) |
 | PMD | 7.29.0 | `java` |
 | Biome | 2.6.6 | `node`: `node:22.23.4-slim` |

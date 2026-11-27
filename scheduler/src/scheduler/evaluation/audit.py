@@ -69,6 +69,12 @@ TEXTS = {
         "method_labels": "The labels come from a local language model and can be wrong. Decisions with low "
                          "confidence and entries with a review hint are in the review list.",
         "texts_missing": "{count} entries have no texts (the reasoning model gave no valid answer).",
+        "excerpt_calls": "Code of the security findings: the function with the finding (up to 3 lines after it) and "
+                         "the functions called there, also in other files, {depth} levels deep; at most {chars} "
+                         "characters{comments}.",
+        "excerpt_lines": "Code of the security findings: {lines} lines before and after the finding; at most "
+                         "{chars} characters{comments}.",
+        "excerpt_no_comments": ", without comments",
         "skipped": "skipped", "settings": "Settings",
         "decisions_reused": "Decisions ({areas}) taken over from the evaluation started {started} (same decision "
                             "model, settings and questions); only the reports were written again.",
@@ -126,6 +132,12 @@ TEXTS = {
                          "Entscheidungen mit niedriger Konfidenz und Einträge mit Prüfhinweis stehen in der "
                          "Liste „Zu prüfen“.",
         "texts_missing": "{count} Einträge haben keine Texte (das Reasoning-Modell gab keine gültige Antwort).",
+        "excerpt_calls": "Code der Sicherheitsbefunde: die Funktion mit dem Fund (bis 3 Zeilen danach) und die dort "
+                         "aufgerufenen Funktionen, auch in anderen Dateien, {depth} Ebenen tief; höchstens "
+                         "{chars} Zeichen{comments}.",
+        "excerpt_lines": "Code der Sicherheitsbefunde: {lines} Zeilen vor und nach dem Fund; höchstens {chars} "
+                         "Zeichen{comments}.",
+        "excerpt_no_comments": ", ohne Kommentare",
         "skipped": "übersprungen", "settings": "Einstellungen",
         "decisions_reused": "Entscheidungen ({areas}) übernommen aus der Auswertung vom {started} (gleiches "
                             "Entscheidungsmodell, gleiche Einstellungen und Fragen); nur die Berichte wurden neu "
@@ -189,6 +201,7 @@ def build_audit(run_dir: Path, evaluation: dict) -> dict:
             "decision": settings.get("decision"),
             "report": settings.get("report"),
             "report_overrides": settings.get("report_overrides") or {},
+            "input": settings.get("input") or {},
             "decisions_reused": {area["area"]: area["decisions_reused_from"] for area in evaluation.get("areas", [])
                                  if area.get("decisions_reused_from")},
             "errors": evaluation.get("errors", []),
@@ -633,6 +646,17 @@ def _threat_model(data: dict, t: dict) -> list[str]:
     return lines
 
 
+def _excerpt(inputs: dict, audit: dict, t: dict) -> list[str]:
+    """How the code of the security findings was chosen ([llm.input] security_excerpt)."""
+    if not inputs or audit["areas"]["security"]["report"] is None:
+        return []
+    values = {"depth": inputs.get("call_depth"), "chars": inputs.get("code_chars"),
+              "lines": inputs.get("code_context_lines"),
+              "comments": t["excerpt_no_comments"] if inputs.get("strip_comments") else ""}
+    key = "excerpt_calls" if inputs.get("security_excerpt") == "calls" else "excerpt_lines"
+    return [f"- {t[key].format(**values)}"]
+
+
 def _method(audit: dict, t: dict) -> list[str]:
     lines = [f"## {t['method']}", ""]
     for area in AREAS:
@@ -667,6 +691,7 @@ def _method(audit: dict, t: dict) -> list[str]:
     for started in dict.fromkeys(reused.values()):
         areas = ", ".join(t[area].split(". ", 1)[-1] for area in AREAS if reused.get(area) == started)
         lines.append(f"- {t['decisions_reused'].format(areas=areas, started=started)}")
+    lines += _excerpt(method.get("input") or {}, audit, t)
     lines += _threat_model(audit.get("threat_model") or {}, t)
     lines.append(f"- {t['method_labels']}")
     for error in method.get("errors", []):

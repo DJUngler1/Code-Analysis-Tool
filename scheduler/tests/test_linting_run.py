@@ -279,9 +279,151 @@ def test_generated_files_are_not_given_to_the_tools(make_project, tmp_path):
         Path(option(command, "-r")).write_text(json.dumps({"runs": [{"results": []}]}))
         return 0
 
-    runner = FakeRunner({"sh -c": gjf, "pmd check": pmd})
+    runner = FakeRunner({"sh -c": gjf, "pmd check": pmd, "mvn -B": lambda command, workdir: 1})
     result = run_linting(run_acceptance(project), settings(tmp_path), runner=runner, now=lambda: NOW, out=lambda _: None)
 
     assert result.complete
     assert seen["gjf"] == [str(project / "src/App.java").encode(), b""]
     assert seen["pmd"] == [str(project / "swig/B.java")]
+
+
+# --- builds for type information (PMD) and the .NET analyzers ----------------------
+
+
+def empty_pmd_report(command, workdir):
+    Path(option(command, "-r")).write_text(json.dumps({"runs": [{"results": []}]}))
+    return 0
+
+
+def lint(project, tmp_path, handlers):
+    runner = FakeRunner(handlers)
+    result = run_linting(run_acceptance(project), settings(tmp_path), runner=runner, now=lambda: NOW, out=lambda _: None)
+    return result, runner
+
+
+@requires_git
+def test_pmd_gets_the_classpath_of_the_maven_build(make_project, tmp_path):
+    from scheduler.linting.languages.java import BUILD_IMAGE
+
+    project = make_project({"pom.xml": "<project/>\n", "src/main/java/App.java": "class App {}\n"})
+    commit_all(project)
+    jar = tmp_path / "lib.jar"
+    jar.write_bytes(b"jar")
+    seen = {}
+
+    def maven(command, workdir):  # the build runs on a copy: bytecode and the classpath file there
+        seen["copy"] = workdir
+        (workdir / "target" / "classes").mkdir(parents=True)
+        (workdir / "code-analysis-classpath.txt").write_text(f"{jar}:/missing.jar")
+        return 0
+
+    def pmd(command, workdir):
+        aux = next(arg for arg in command if arg.startswith("--aux-classpath=file:"))
+        seen["aux"] = Path(aux.removeprefix("--aux-classpath=file:")).read_text().splitlines()
+        return empty_pmd_report(command, workdir)
+
+    result, runner = lint(project, tmp_path, {"sh -c": lambda command, workdir: 0, "mvn -B": maven, "pmd check": pmd})
+
+    assert result.complete
+    assert seen["copy"] != project and not (project / "target").exists()  # the project is not built
+    assert seen["aux"] == [str(seen["copy"] / "target" / "classes"), str(jar)]
+    build = next(call for call in runner.calls if call["command"][0] == "mvn")
+    assert build["image"] == BUILD_IMAGE and "compile" in build["command"]
+    pmd_call = next(call for call in runner.calls if call["command"][:2] == ["pmd", "check"])
+    assert pmd_call["env"] == {"PMD_JAVA_DISABLE_AUX_CLASSPATH_WARNINGS": "true"}
+    run = next(run for run in result.tool_runs if run.tool == "pmd")
+    assert run.status is Status.OK
+    assert "type information from the maven build: 1 bytecode folder(s), 1 libraries" in run.notes
+    assert not seen["copy"].exists()  # the copy is deleted after PMD
+
+
+@requires_git
+def test_pmd_runs_without_classpath_when_the_build_fails(make_project, tmp_path):
+    project = make_project({"build.gradle": "plugins { id 'java' }\n", "src/main/java/App.java": "class App {}\n"})
+    commit_all(project)
+    commands = []
+
+    def pmd(command, workdir):
+        commands.append(command)
+        return empty_pmd_report(command, workdir)
+
+    result, _ = lint(project, tmp_path, {"sh -c": lambda command, workdir: 0, "gradle --no-daemon": lambda c, w: 1,
+                                         "pmd check": pmd})
+
+    assert result.complete
+    assert not any(arg.startswith("--aux-classpath") for arg in commands[0])
+    run = next(run for run in result.tool_runs if run.tool == "pmd")
+    assert run.status is Status.OK
+    assert any(note.startswith("build failed: . (gradle:") and note.endswith("PMD without type information")
+               for note in run.notes)
+
+
+def csharp_project(make_project):
+    project = make_project({
+        "app.csproj": '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><NoWarn>CA1000</NoWarn></PropertyGroup></Project>\n',
+        "Program.cs": "class Program {}\n",
+        ".editorconfig": "root = true\n",
+        ".globalconfig": "is_global = true\n",
+    })
+    commit_all(project)
+    return project
+
+
+def analyzer_result(rule, file, line, suppressed=False):
+    result = {"ruleId": rule, "level": "warning", "message": {"text": f"{rule} message"},
+              "locations": [{"physicalLocation": {"artifactLocation": {"uri": f"file://{file}"},
+                                                  "region": {"startLine": line, "startColumn": 5}}}]}
+    if suppressed:
+        result["suppressions"] = [{"kind": "inSource"}]
+    return result
+
+
+@requires_git
+def test_dotnet_analyzers_run_on_a_copy_in_the_mode_recommended(make_project, tmp_path):
+    from scheduler.linting.languages.csharp import ANALYZER_PROPERTIES
+
+    project = csharp_project(make_project)
+    seen = {}
+
+    def build(command, workdir):
+        seen["command"], seen["copy"] = command, workdir
+        seen["configs"] = sorted(path.name for path in workdir.iterdir() if path.name.endswith("config"))
+        sarif_dir = Path(next(arg for arg in command if arg.startswith("-p:CodeAnalysisSarifDir=")).split("=", 1)[1])
+        program = workdir / "Program.cs"
+        for framework in ("net8.0", "net10.0"):  # multi-targeting: the same finding twice
+            (sarif_dir / f"app-{framework}.sarif").write_text(json.dumps({"version": "2.1.0", "runs": [{"results": [
+                analyzer_result("CA1305", program, 3),
+                analyzer_result("CA1304", program, 4, suppressed=True),
+                analyzer_result("CS8019", workdir / "obj" / "Debug" / "GlobalUsings.g.cs", 1),
+                analyzer_result("SA1200", program, 1),
+            ]}]}))
+        return 0
+
+    result, _ = lint(project, tmp_path, {"dotnet format": lambda command, workdir: 0, "dotnet build": build})
+
+    assert result.complete
+    assert set(ANALYZER_PROPERTIES) <= set(seen["command"])
+    assert seen["configs"] == []  # .editorconfig and .globalconfig are not in the copy
+    assert (project / ".globalconfig").is_file() and (project / ".editorconfig").is_file()  # moved back
+    run = next(run for run in result.tool_runs if run.tool == ".NET analyzers")
+    assert run.status is Status.OK
+    assert [(f.rule, f.file, f.line) for f in run.findings] == [("CA1305", "Program.cs", 3)]
+    assert "2 findings suppressed in the code (#pragma, SuppressMessage)" in run.notes
+    assert "2 findings in files the build generated (bin/, obj/) left out" in run.notes
+    assert "findings of the project's own analyzer packages left out: SA 2" in run.notes
+    assert "project setting not ignored (applies to the .NET analyzers): NoWarn in app.csproj" in run.notes
+    assert not seen["copy"].exists()
+
+
+@requires_git
+def test_dotnet_analyzers_are_skipped_when_the_build_fails(make_project, tmp_path):
+    project = csharp_project(make_project)
+
+    result, _ = lint(project, tmp_path, {"dotnet format": lambda command, workdir: 0,
+                                         "dotnet build": lambda command, workdir: 1})
+
+    assert result.complete  # as before: dotnet format alone
+    run = next(run for run in result.tool_runs if run.tool == ".NET analyzers")
+    assert run.status is Status.SKIPPED and run.findings == []
+    assert any(note.startswith("build failed for app.csproj") for note in run.notes)
+    assert "the .NET analyzers did not run; only dotnet format's results" in run.notes
