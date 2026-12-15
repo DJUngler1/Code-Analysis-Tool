@@ -78,11 +78,13 @@ The tests of every suite with tests run in a container of the language's test im
 | Language | Image | Contents |
 |---|---|---|
 | Python | `test-python` (`docker/tests/python/`) | Python 3.13.18 (full image with a C compiler), uv 0.13.7, Poetry 2.5.1, PDM 2.29.7, Pipenv 2026.11.0 |
-| JavaScript, TypeScript | `test-node` | Node.js 22.23.4 (full image), npm, Yarn and pnpm via corepack, Bun 1.4.4; no browsers |
+| JavaScript, TypeScript | `test-node` | Node.js 22.23.4 (full image), npm 11.21.3, Yarn and pnpm via corepack, Bun 1.4.4; no browsers |
 | Java | `test-java` | JDK 21, Maven 3.9.16, Gradle 9.9.1 |
 | C# | `test-dotnet` | .NET SDK 10.0.403 with the .NET and ASP.NET Core runtimes 8.0.34 and 9.0.23 |
 | Rust | `test-rust` | Rust 1.99.1 (full image with a C compiler and OpenSSL headers) |
 | C, C++ | `test-cpp` | clang 22, CMake/CTest 3.31.6, Ninja, Conan 2.34.0, vcpkg 2026.10.16 |
+
+npm is pinned in `test-node` and `lint-node` instead of the npm 10.9.9 that comes with Node.js 22.23.4. Without a lock file, npm 10.9.9 crashes on some optional peer dependencies ("Cannot read properties of null (reading 'edgesOut')"), e.g. for `vitest@5.1.0` since Vitest 5.1.1 was published; npm 11 resolves them. With a lock file (`npm ci`) both versions work.
 
 ### Two phases: download online, test offline
 

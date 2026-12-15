@@ -121,8 +121,9 @@ time_limit_minutes = 60
 
 [llm]
 base_url = "http://host.docker.internal:11434"  # Ollama's address from the scheduler container; OLLAMA_BASE_URL in docker/.env overrides it
-report_language = "English"                       # language of the texts the reasoning model writes; "German" also gives German audit headings
-areas = ["security", "code_quality", "test_quality"]  # areas to evaluate; leave one out to skip it
+report_language = "English"                     # language of the texts the reasoning model writes; "German" also gives German audit headings
+areas = ["security"]                           # areas to evaluate; leave one out to skip it
+# areas = ["security", "code_quality", "test_quality"]  
 
 # What the tool prepares for the models (and the excerpts in the reports).
 # Smaller values make requests smaller and faster, but the models see less.
@@ -156,8 +157,8 @@ patch_sample_kib = 32           # KiB of changes.patch the reasoning model reads
 # 32 GB, requests with 24 to 32 questions (30 KB) used up the memory; requests
 # with 8 questions took about 2 seconds.
 [llm.prefilter]
-enabled = true                       # false: the reasoning model decides every finding; the model below is then not needed
-model = "clef:27b"                   # the decision model; it must be installed (`ollama pull <model>`)
+enabled = false                      # false: the reasoning model decides every finding; the model below is then not needed
+model = "ppx-decider:flash"          # the decision model; it must be installed (`ollama pull <model>`)
 min_probability = 0.8                # a finding is dropped if the model gives NOISE at least this probability (above 0.5, at most 1.0). 0.8: on the OWASP Benchmark no finding of a real vulnerability reached it in 7 runs with 3 models; from 0.7 on, up to 25 did (measured with the earlier prompt of three labels)
 timeout_seconds = 300                # time limit per request, including loading the model
 retries = 2                          # repetitions of a failed request with one question (larger requests are split instead)
@@ -175,7 +176,7 @@ model = "gpt-oss:20b"          # the reasoning model; it must be installed (`oll
 timeout_seconds = 900          # time limit per request, including loading the model and its reasoning
 retries = 2                    # repetitions of a failed request, and of an answer that is not valid (with another seed)
 keep_alive = "10m"             # how long Ollama keeps the model loaded between requests ("10m", or seconds)
-think = "medium"             # reasoning before the answer: true, false, or a level of the model, e.g. "low", "medium", "high" (gpt-oss); false on a model that always reasons gives its lowest level
+think = "medium"               # reasoning before the answer: true, false, or a level of the model, e.g. "low", "medium", "high" (gpt-oss); false on a model that always reasons gives its lowest level
 temperature = 1.0              # randomness of the text: 0 = always the most likely token, higher = more varied. gpt-oss: 1.0 as OpenAI recommends
 top_p = 1.0                    # only tokens within this cumulative probability are considered. gpt-oss: 1.0 as OpenAI recommends
 # top_k = 20                   # only the k most likely tokens are considered; not set: not sent, Ollama's default applies (OpenAI recommends no value for gpt-oss)

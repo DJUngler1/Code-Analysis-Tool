@@ -265,7 +265,7 @@ Some project settings can't be ignored without editing project files:
 | Java build for PMD (Maven, Gradle) | Maven 3.9.16, Gradle 9.9.1, JDK 21 | `docker/tests/java`: `eclipse-temurin:21-jdk-noble` (the image of step 5) |
 | google-java-format | 2.0.0 | `java`: `eclipse-temurin:27-jdk` (the newest JDK) |
 | PMD | 7.29.0 | `java` |
-| Biome | 2.6.6 | `node`: `node:22.23.4-slim` |
+| Biome | 2.6.6 | `node`: `node:22.23.4-slim` (with npm 11.21.3 for step 4) |
 | Ruff | 0.17.4 | `python`: `python:3.13.18-slim` |
 | Rust toolchain (Clippy, rustfmt) | 1.99.1 | `rust`: `rust:1.99.1-slim` |
 

@@ -29,7 +29,7 @@ OSV-Scanner reads lock files, not plain manifests. A missing lock file is genera
 | pip | `requirements*.txt` | – (read directly); `pyproject.toml`/`setup.py` alone: not read by OSV-Scanner | – |
 | vcpkg, Conda | – | – (not covered) | – |
 
-Generated lock files are copied to `step4-dependencies/lockfiles/`.
+Generated lock files are copied to `step4-dependencies/lockfiles/`. `lint-node` has npm 11.21.3 instead of the npm 10.9.9 that comes with Node.js 22.23.4, which crashes on some optional peer dependencies while it generates a lock file (see [Test analysis](../testAnalysis/README.md)).
 
 **Gradle:** the init script locks all configurations of all modules (`dependencyLocking { lockAllConfigurations() }`) and resolves the dependency graph of each one, without downloading artifacts.
 - Because only the graph is resolved, configurations whose files would need e.g. the Android SDK are locked too.

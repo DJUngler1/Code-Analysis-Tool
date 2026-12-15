@@ -1,14 +1,21 @@
 # JavaScript/TypeScript image: Biome (step 2, installed at build time, so a
 # lint run downloads nothing) and the package managers for the audits of
-# step 4: npm (bundled), Yarn and pnpm (corepack), Bun.
+# step 4: npm (pinned, see below), Yarn and pnpm (corepack), Bun.
 # Definitions: docs/linterConventions/README.md, docs/dependencyAudit/README.md
 FROM node:22.23.4-slim
 
 ARG BIOME_VERSION=2.6.6
+ARG NPM_VERSION=11.21.3
 ARG BUN_VERSION=1.4.4
 # Set by BuildKit: amd64 or arm64.
 ARG TARGETARCH
-RUN npm install -g "@biomejs/biome@${BIOME_VERSION}" && npm cache clean --force
+# npm pinned instead of the one bundled with Node 22.23.4 (10.9.9): that one
+# crashes on some optional peer dependencies when it resolves packages without a
+# lock file ("Cannot read properties of null (reading 'edgesOut')", e.g.
+# vitest@5.1.0 since Vitest 5.1.1 is out). npm 11 resolves them.
+RUN npm install -g "npm@${NPM_VERSION}" \
+    && npm install -g "@biomejs/biome@${BIOME_VERSION}" \
+    && npm cache clean --force
 
 # Yarn and pnpm through corepack: it fetches the version named in the
 # project's "packageManager" field when they first run. Without that field it

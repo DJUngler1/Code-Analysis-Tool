@@ -8,12 +8,18 @@ FROM node:22.23.4
 
 ARG BUN_VERSION=1.4.4
 ARG C8_VERSION=12.0.0
+ARG NPM_VERSION=11.21.3
 # Set by BuildKit: amd64 or arm64.
 ARG TARGETARCH
 
+# npm pinned instead of the one bundled with Node 22.23.4 (10.9.9): that one
+# crashes on some optional peer dependencies when it resolves packages without a
+# lock file ("Cannot read properties of null (reading 'edgesOut')", e.g.
+# vitest@5.1.0 since Vitest 5.1.1 is out). npm 11 resolves them.
 # Yarn and pnpm through corepack, as in lint-node: the version of the
 # project's "packageManager" field, else the versions pinned in corepack.
-RUN corepack enable \
+RUN npm install -g "npm@${NPM_VERSION}" \
+    && corepack enable \
     && npm install -g "c8@${C8_VERSION}" \
     && npm cache clean --force
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
