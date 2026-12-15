@@ -2,34 +2,38 @@
 
 Three areas: security (step 4 and the findings of step 3 whose tool category
 is security, correctness or reliability, or missing), code quality (step 2 and
-the other findings of step 3), test quality (step 5). For each area listed in code-analysis.toml
-([llm] areas) whose steps ran:
+the other findings of step 3), test quality (step 5). For the areas listed in
+code-analysis.toml ([llm] areas) whose steps ran:
 1. Python prepares the items: ids, duplicates, groups, code context (items.py).
-2. The decision model labels every item (decide.py). Then it is unloaded.
-3. Python builds the report, the reasoning model writes its texts (report.py).
-   Then it is unloaded, too: the two models are never loaded together.
+2. Optional, security only: the decision model drops the findings that are noise according to the threat model,
+   if it is sure (prefilter.py, [llm.prefilter]). Then it is unloaded: the two models are never loaded together.
+3. Area by area, the reasoning model decides every item and gives its reasons (decide.py). Python builds the
+   area's report from the decisions, and the reasoning model summarizes it (report.py). At the end it is unloaded.
 4. Python writes the final audit from the reports (audit.py).
-With `resume` (--evaluate <run folder> --resume), step 2 reuses the decisions of the earlier evaluation of
-the run where nothing that shaped them changed (resume.py); only the other areas are labeled again.
+With `resume` (--evaluate <run folder> --resume), every request that an earlier evaluation of the run already
+answered is taken from its log instead of asking again (resume.py), e.g. after a stop in the middle.
 
 The security area also gets the run's threat model (threat-model.md in the run folder, written before step 2 by
-scheduler.threat_model) in its decision and report prompts.
+scheduler.threat_model) in all its prompts.
 
 <OUTPUT_DIR>/<project>/<date_time>/
   audit.md, audit.json      the final audit
   threat-model.md, .json    the threat model the run used (confirmed by the user)
   step6-llm-evaluation/
-    summary.json            models, settings; per area: status, items, requests, durations, tokens, low confidence
+    summary.json            models, settings; per area: status, items, pre-filter (security), decisions, report
+                            (requests, durations, tokens)
     <area>/items.json       the prepared items: ids, duplicates, code context
-    <area>/decisions.json   per item: label, probabilities, confidence, review flag (duplicates: duplicate_of)
-    <area>/decisions_info.json  the evaluation that made the decisions: start, model, settings, statistics
-    <area>/report.json      the area's report: structure by the tool, texts by the reasoning model
-    <area>/requests/NNN-decision.json, NNN-report.json   every request and answer (with the model's reasoning)
+    <area>/decisions.json   per item: label, title, reason, recommendation, review_hint, review flag, who decided
+                            (decided_by: model, default, tool, prefilter); duplicates: duplicate_of; security with the
+                            pre-filter: its label, probabilities and confidence (prefilter)
+    <area>/decisions_info.json  the evaluation that made the decisions: start, models, settings, statistics
+    <area>/report.json      the area's report: structure by the tool, texts from the decisions, summary by the model
+    <area>/requests/NNN-prefilter.json, NNN-decision.json, NNN-report.json   every request and answer (with the
+                            reasoning model's reasoning)
 """
 
 from __future__ import annotations
 
-import json
 import shutil
 import traceback
 from collections.abc import Callable
@@ -39,13 +43,16 @@ from pathlib import Path
 
 from scheduler.config import Settings
 from scheduler.evaluation.audit import AUDIT_JSON, AUDIT_MD, write_audit
-from scheduler.evaluation.config import AREAS, ConfigError, InputConfig, LlmConfig, load_config
+from scheduler.evaluation.config import AREAS, ConfigError, InputConfig, LlmConfig, ReasoningConfig, load_config
 from scheduler.evaluation.decide import DecisionStats, decide_area
 from scheduler.evaluation.items import (EVALUATION_DIR, AreaItems, SourceReader, code_quality_items, project_of,
                                         security_items, test_items)
-from scheduler.evaluation.ollama import Exchange, OllamaClient, OllamaError, model_key
-from scheduler.evaluation.report import ReportStats, TextWriter, build_report, write_texts
-from scheduler.evaluation.resume import discard_decisions, earlier_decisions, prepare_resume, write_decisions_info
+from scheduler.evaluation.ollama import OllamaClient, OllamaError, model_key
+from scheduler.evaluation.prefilter import AREA as PREFILTER_AREA
+from scheduler.evaluation.prefilter import PrefilterStats, dropped_decision, prefilter_area
+from scheduler.evaluation.report import SummaryStats, build_report, write_summary
+from scheduler.evaluation.resume import RequestLog, prepare_resume
+from scheduler.evaluation.resume import write_json as _write_json
 from scheduler.evaluation.threat import run_threat_model
 from scheduler.linting.model import Status
 
@@ -61,16 +68,16 @@ class AreaRun:
     status: Status = Status.SKIPPED
     items: int = 0
     duplicates: int = 0
+    prefilter: PrefilterStats | None = None  # security, if it is on and there is a threat model
     decisions: DecisionStats | None = None
-    report: ReportStats | None = None
+    report: SummaryStats | None = None
     statistics: dict = field(default_factory=dict)  # the report's statistics, for the console
     notes: list[str] = field(default_factory=list)
-    decisions_reused_from: str | None = None  # start of the earlier evaluation whose decisions were reused
 
     def to_json(self) -> dict:
         return {"area": self.area, "status": self.status.value, "items": self.items, "duplicates": self.duplicates,
+                "prefilter": self.prefilter.to_json() if self.prefilter else None,
                 "decisions": self.decisions.to_json() if self.decisions else None,
-                "decisions_reused_from": self.decisions_reused_from,
                 "report": self.report.to_json() if self.report else None, "notes": self.notes}
 
 
@@ -88,23 +95,6 @@ class EvaluationResult:
         return not self.errors and all(area.status in (Status.OK, Status.SKIPPED) for area in self.areas)
 
 
-class RequestLog:
-    """Writes every request and answer of an area to <area>/requests/NNN-<kind>.json."""
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-        self.count = 0  # number of the last log; after reused decisions, the number of their last request
-
-    def writer(self, kind: str) -> Callable[[Exchange], None]:
-        def write(exchange: Exchange) -> None:
-            self.count += 1
-            _write_json(self.folder / f"{self.count:03d}-{kind}.json", {
-                "endpoint": exchange.endpoint, "attempts": exchange.attempts,
-                "duration_seconds": exchange.duration_seconds, "error": exchange.error,
-                "request": exchange.request, "response": exchange.response})
-        return write
-
-
 def run_evaluation(
     run_dir: Path,
     settings: Settings,
@@ -117,8 +107,7 @@ def run_evaluation(
     started = now()
     step_dir = run_dir / STEP_DIR
     if resume:
-        # The decisions stay until it is clear whether they are reused; everything else is written again.
-        prepare_resume(step_dir)
+        prepare_resume(step_dir)  # the logged requests and answers stay
     else:
         # Results of an earlier evaluation of this run (--evaluate) are replaced, not mixed.
         shutil.rmtree(step_dir, ignore_errors=True)
@@ -136,7 +125,7 @@ def run_evaluation(
     prepared: list[tuple[AreaRun, AreaItems]] = []
     if config is not None:
         prepared = _prepare(run_dir, step_dir, config, project, result, out)
-        if resume:  # decisions of areas that are skipped now are not kept, as without resume
+        if resume:  # results of areas that are skipped now are not kept, as without resume
             evaluated = {run.area for run, _ in prepared}
             for run in result.areas:
                 if run.status is Status.SKIPPED and run.area not in evaluated:
@@ -151,13 +140,18 @@ def run_evaluation(
                           started=started.isoformat(timespec="seconds"), resume=resume)
         except OllamaError as exc:  # unreachable, or stopped answering
             result.errors.append(str(exc))
-            for model in (config.decision.model, config.report.model):  # best effort
+            if any(run.prefilter or run.decisions for run, _ in prepared):
+                result.errors.append("The answers so far are kept. Go on where it stopped with "
+                                     f"`code-analysis --evaluate {run_dir} --resume`.")
+            for model in config.models().values():  # best effort
                 _unload(client, model)
         finally:
             for run, _ in prepared:
-                if run.status is Status.SKIPPED:  # prepared, but no model ran for it
+                if run.status is Status.SKIPPED:  # prepared, but it got no report
                     run.status = Status.FAILED
-                    run.notes.append("not evaluated (see the errors of step 6)")
+                    stopped = (f"stopped after {run.decisions.decided} of {run.decisions.items} decisions"
+                               if run.decisions else "not evaluated")
+                    run.notes.append(f"{stopped} (see the errors of step 6)")
 
     summary = _summary(result, settings, config, project, started, now())
     if any((step_dir / run.area / "report.json").is_file() for run in result.areas):
@@ -197,8 +191,8 @@ def _prepare(run_dir: Path, step_dir: Path, config: LlmConfig, project: Path | N
             text, result.threat_model = run_threat_model(run_dir, config.threat_model.context_chars)
             items.threat_model = text or ""
             if text is None:
-                items.notes.append("No threat model in the run folder: the security decisions and texts were made "
-                                   "without one.")
+                items.notes.append("No threat model in the run folder: the security decisions were made without one"
+                                   + (", and the pre-filter was skipped." if config.prefilter.enabled else "."))
         run.notes += items.notes
         if not items.available:
             out(f"  {AREA_NAMES[name]:<14} skipped: {' '.join(items.notes)}")
@@ -221,7 +215,7 @@ def describe_items(items: AreaItems) -> str:
              "test_failure": ("group of failed tests", "groups of failed tests"),
              "weak_file": ("weakly tested file", "weakly tested files"),
              "mutant": ("surviving mutant", "surviving mutants")}
-    parts = [plural(count, *names[kind]) for kind, count in kinds.items()] or ["nothing to label"]
+    parts = [plural(count, *names[kind]) for kind, count in kinds.items()] or ["nothing to decide"]
     text = ", ".join(parts)
     if items.duplicates:
         text += f" ({plural(len(items.duplicates), 'duplicate', 'duplicates')} merged by the tool)"
@@ -237,80 +231,114 @@ def plural(count: int, singular: str, several: str) -> str:
 def _check_models(client: OllamaClient, config: LlmConfig, result: EvaluationResult) -> None:
     installed = client.installed()  # raises OllamaError if Ollama is not reachable
     by_key = {model_key(name): (name, digest) for name, digest in installed.items()}
-    for role, model in (("decision", config.decision.model), ("report", config.report.model)):
+    names = {"prefilter": "the decision model of the pre-filter", "reasoning": "the reasoning model"}
+    for role, model in config.models().items():
         found = by_key.get(model_key(model))
         if found is None:
-            result.errors.append(f"the {role} model {model} is not installed in Ollama. Install it on the host "
-                                 f"with `ollama pull {model}`, or change [llm.{role}] model in code-analysis.toml.")
+            off = ", or turn the pre-filter off ([llm.prefilter] enabled = false)" if role == "prefilter" else ""
+            result.errors.append(f"{names[role]}, {model}, is not installed in Ollama. Install it on the host "
+                                 f"with `ollama pull {model}`, or change [llm.{role}] model in "
+                                 f"code-analysis.toml{off}.")
         else:
             result.models[role] = {"name": found[0], "digest": found[1]}
 
 
 def _evaluate(client: OllamaClient, config: LlmConfig, prepared: list[tuple[AreaRun, AreaItems]], run_dir: Path,
               step_dir: Path, result: EvaluationResult, out: Callable[[str], None], *, started: str,
-              resume: bool = False) -> None:
-    logs = {run.area: RequestLog(step_dir / run.area / "requests") for run, _ in prepared}
-    decisions: dict[str, dict[str, dict]] = {}
-    to_label = _reuse_decisions(config, prepared, step_dir, result, logs, decisions, out) if resume else prepared
-    _unload(client, config.report.model)  # e.g. still loaded from an earlier run
-    if to_label:
-        out(f"\n  Labeling with {config.decision.model} (decision model) ...")
-    for run, items in to_label:
-        labels, run.decisions = decide_area(client, config.decision, items, log=logs[run.area].writer("decision"),
-                                            out=out)
-        decisions[run.area] = labels
-        _write_json(step_dir / run.area / "decisions.json",
-                    [{"id": item_id, **decision} for item_id, decision in labels.items()])
-        write_decisions_info(step_dir / run.area, result.models["decision"], config.decision, started,
-                             run.decisions, inputs=asdict(config.input),
-                             threat_model=result.threat_model if run.area == "security" else None)
-        out(f"    {AREA_NAMES[run.area]}: {_describe_labels(run.decisions)}")
-    if not _unload(client, config.decision.model):
-        result.errors.append(f"the decision model {config.decision.model} could not be unloaded; the reports were "
-                             "not written, so that the two models are never loaded together. Stop it with "
-                             f"`ollama stop {config.decision.model}` and run `code-analysis --evaluate {run_dir}`.")
+              resume: bool) -> None:
+    digests = {model: result.models[role]["digest"] for role, model in config.models().items()}
+    logs = {run.area: RequestLog(step_dir / run.area, digests, resume=resume) for run, _ in prepared}
+    if resume:
+        reusable = sum(log.reusable for log in logs.values())
+        out(f"\n  --resume: {plural(reusable, 'answer', 'answers')} of the earlier evaluation found; a request that "
+            "is exactly the same is not asked again.")
+    verdicts = _prefilter(client, config, prepared, logs, run_dir, result, out)
+    if verdicts is None:
         return
 
-    out(f"\n  Writing the reports with {config.report.model} (reasoning model) ...")
+    model = config.reasoning.model
+    out(f"\n  Deciding with {model} (reasoning model) ...")
     try:
         for run, items in prepared:
-            report_config = config.report_for(run.area)  # [llm.report] with the area's own values
-            draft = build_report(items, decisions[run.area], run_dir, config.input)
-            writer = TextWriter(client, report_config, area=run.area, language=config.report_language,
-                                retries=report_config.retries, threat_model=items.threat_model,
-                                log=logs[run.area].writer("report"), out=out)
+            log = logs[run.area]
+            client.reuse = log.find
+            settings = config.reasoning_for(run.area)  # [llm.reasoning] with the area's own values
+            decisions = _decide(client, config, settings, run, items, verdicts if run.area == PREFILTER_AREA else {},
+                                step_dir / run.area, result, log, started, out)
+            draft = build_report(items, decisions, run_dir, config.input)
+            run.report = SummaryStats()
+            run.statistics = draft.report.get("statistics", {})
             try:
-                write_texts(draft, writer)
-            finally:  # also when Ollama stops answering: the report is written with the texts so far
-                run.report = writer.stats
-                run.statistics = draft.report.get("statistics", {})
+                write_summary(client, settings, draft, language=config.report_language, stats=run.report,
+                              threat_model=items.threat_model, log=log.writer("report"))
+            finally:  # also when Ollama stops answering: the decisions are complete, only the summary is missing
                 _write_json(step_dir / run.area / "report.json", draft.report)
                 run.status = _status(run)
                 out(f"    {AREA_NAMES[run.area]}: {_describe_report(run)}")
+            log.finish()
     finally:
-        _unload(client, config.report.model)
+        client.reuse = None
+        _unload(client, model)
 
 
-def _reuse_decisions(config: LlmConfig, prepared: list[tuple[AreaRun, AreaItems]], step_dir: Path,
-                     result: EvaluationResult, logs: dict[str, RequestLog], decisions: dict[str, dict[str, dict]],
-                     out: Callable[[str], None]) -> list[tuple[AreaRun, AreaItems]]:
-    """--resume: take over the earlier decisions of each area where nothing changed; returns the areas to label."""
-    out("\n  Decisions of the earlier evaluation (--resume) ...")
-    to_label = []
-    for run, items in prepared:
-        folder = step_dir / run.area
-        earlier = earlier_decisions(folder, items, config.decision, result.models["decision"])
-        if isinstance(earlier, str):
-            discard_decisions(folder)
-            to_label.append((run, items))
-            out(f"    {AREA_NAMES[run.area]}: labeled again: {earlier}")
-            continue
-        decisions[run.area], run.decisions = earlier.labels, earlier.stats
-        run.decisions_reused_from = earlier.started
-        logs[run.area].count = earlier.last_request  # the new requests are numbered after the kept ones
-        out(f"    {AREA_NAMES[run.area]}: reused (evaluation started {earlier.started}): "
-            f"{_describe_labels(earlier.stats)}")
-    return to_label
+def _prefilter(client: OllamaClient, config: LlmConfig, prepared: list[tuple[AreaRun, AreaItems]],
+               logs: dict[str, RequestLog], run_dir: Path, result: EvaluationResult,
+               out: Callable[[str], None]) -> dict[str, dict] | None:
+    """The pre-filter's verdicts per security finding (none if it does not run); None if the evaluation must stop."""
+    chosen = next(((run, items) for run, items in prepared if run.area == PREFILTER_AREA), None)
+    if chosen is None or not config.prefilter.enabled:
+        return {}
+    run, items = chosen
+    if not items.threat_model:
+        out("\n  Pre-filter skipped: the run has no threat model, and the pre-filter judges by it alone.")
+        return {}
+    if not items.items:
+        return {}
+    _unload(client, config.reasoning.model)  # e.g. still loaded from an earlier run
+    out(f"\n  Pre-filtering the security findings with {config.prefilter.model} (decision model) ...")
+    run.prefilter = PrefilterStats()
+    log = logs[run.area]
+    client.reuse = log.find
+    try:
+        verdicts = prefilter_area(client, config.prefilter, items, stats=run.prefilter, log=log.writer("prefilter"),
+                                  out=out)
+    finally:
+        client.reuse = None
+        out(f"    {AREA_NAMES[run.area]}: {_describe_prefilter(run.prefilter, config.prefilter.min_probability)}")
+    if not _unload(client, config.prefilter.model):
+        result.errors.append(f"the decision model {config.prefilter.model} could not be unloaded; nothing was decided, "
+                             "so that the two models are never loaded together. Stop it with "
+                             f"`ollama stop {config.prefilter.model}` and go on with "
+                             f"`code-analysis --evaluate {run_dir} --resume`.")
+        return None
+    return verdicts
+
+
+def _decide(client: OllamaClient, config: LlmConfig, settings: ReasoningConfig, run: AreaRun, items: AreaItems,
+            verdicts: dict[str, dict], folder: Path, result: EvaluationResult, log: RequestLog, started: str,
+            out: Callable[[str], None]) -> dict[str, dict]:
+    """The decisions of one area: those of the pre-filter and those of the reasoning model."""
+    decisions = {item_id: dropped_decision(verdict) for item_id, verdict in verdicts.items() if verdict["dropped"]}
+    run.decisions = DecisionStats()
+    try:
+        decide_area(client, settings, items, language=config.report_language, decisions=decisions,
+                    stats=run.decisions, skip=frozenset(decisions), log=log.writer("decision"), out=out)
+    finally:  # also when Ollama stops answering: what was decided so far is kept
+        for item_id, verdict in verdicts.items():
+            if item_id in decisions:
+                decisions[item_id]["prefilter"] = verdict
+        _write_json(folder / "decisions.json", [{"id": item_id, **decision}
+                                                for item_id, decision in decisions.items()])
+        info = {"started": started, "model": result.models["reasoning"], "settings": asdict(settings),
+                "report_language": config.report_language, "input": asdict(config.input),
+                "stats": run.decisions.to_json(),
+                "prefilter": {"model": result.models["prefilter"], "settings": asdict(config.prefilter),
+                              "stats": run.prefilter.to_json()} if run.prefilter else None}
+        if run.area == PREFILTER_AREA:
+            info["threat_model"] = result.threat_model
+        _write_json(folder / "decisions_info.json", info)
+        out(f"    {AREA_NAMES[run.area]}: {_describe_decisions(run.decisions)}")
+    return decisions
 
 
 def _unload(client: OllamaClient, model: str) -> bool:
@@ -323,34 +351,43 @@ def _unload(client: OllamaClient, model: str) -> bool:
 
 def _status(run: AreaRun) -> Status:
     decisions, report = run.decisions, run.report
-    if decisions and run.items and decisions.defaulted == run.items:
-        return Status.FAILED  # no item got a label from the model
-    if report and report.requests and report.failed_requests == report.requests:
-        return Status.FAILED
-    if (decisions and decisions.defaulted) or (report and not report.complete):
+    if decisions and decisions.items and decisions.defaulted == decisions.items:
+        return Status.FAILED  # no item got a decision from the model
+    if (decisions and not decisions.complete) or (report and report.summary_missing):
         return Status.PARTIAL
     return Status.OK
 
 
-def _describe_labels(stats: DecisionStats) -> str:
-    labels = ", ".join(f"{count} {label}" for label, count in stats.labels.most_common()) or "nothing to label"
-    text = f"{labels} ({stats.requests} requests, {stats.duration_seconds:.0f} s)"
-    if stats.low_confidence:
-        text += f"; {stats.low_confidence} with low confidence"
+def _describe_requests(stats: PrefilterStats | DecisionStats | SummaryStats) -> str:
+    reused = f", {stats.reused_requests} of them reused" if stats.reused_requests else ""
+    return f"({plural(stats.requests, 'request', 'requests')}{reused}, {stats.duration_seconds:.0f} s)"
+
+
+def _describe_prefilter(stats: PrefilterStats, min_probability: float) -> str:
+    text = (f"{stats.dropped} of {stats.items} dropped as noise (probability of at least {min_probability:g}) "
+            f"{_describe_requests(stats)}")
+    if stats.unanswered:
+        text += f"; {stats.unanswered} without a valid answer (they stay)"
+    return text
+
+
+def _describe_decisions(stats: DecisionStats) -> str:
+    labels = ", ".join(f"{count} {label}" for label, count in stats.labels.most_common()) or "nothing to decide"
+    text = f"{labels} {_describe_requests(stats)}"
+    if stats.decided < stats.items:
+        text += f"; stopped after {stats.decided} of {stats.items}"
+    if stats.review:
+        text += f"; {stats.review} to review"
     if stats.defaulted:
-        text += f"; {stats.defaulted} without an answer (default label, flagged for review)"
+        text += f"; {stats.defaulted} without a valid answer (default label, flagged for review)"
     return text
 
 
 def _describe_report(run: AreaRun) -> str:
     report = run.report
     assert report is not None
-    text = f"{report.entries} entries ({report.requests} requests, {report.duration_seconds:.0f} s)"
-    if report.texts_missing:
-        text += f"; texts missing for {report.texts_missing} entries"
-    if report.summary_missing:
-        text += "; summary missing"
-    return text
+    return (f"report with {plural(report.entries, 'entry', 'entries')} {_describe_requests(report)}"
+            + ("; summary missing" if report.summary_missing else ""))
 
 
 def _summary(result: EvaluationResult, settings: Settings, config: LlmConfig | None, project: Path | None,
@@ -369,8 +406,3 @@ def _summary(result: EvaluationResult, settings: Settings, config: LlmConfig | N
         "areas": [run.to_json() for run in result.areas],
         "audit": None,
     }
-
-
-def _write_json(path: Path, data: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

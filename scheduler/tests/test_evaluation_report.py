@@ -1,20 +1,22 @@
-"""Step 6: reports – the structure Python builds and the texts of the reasoning model."""
+"""Step 6: reports – the structure Python builds from the decisions, and the summary of the reasoning model."""
 
 import json
 
 import pytest
 from evaluation_data import PATCH, FakeClient, FakeOllama, add_quality_findings, add_security_groups, make_run
 
-from scheduler.evaluation.config import ConfigError, InputConfig, ReportConfig, load_config
+from scheduler.evaluation.config import ConfigError, InputConfig, ReasoningConfig, load_config
 from scheduler.evaluation.items import SourceReader, code_quality_items, project_of, security_items, test_items
-from scheduler.evaluation.report import (TextWriter, build_report, locations_by_file, patch_example, patch_sample,
-                                         patch_stats, validate_summary, validate_texts, write_texts)
+from scheduler.evaluation.prefilter import dropped_decision
+from scheduler.evaluation.report import (SummaryStats, build_report, locations_by_file, patch_example, patch_sample,
+                                         patch_stats, validate_summary, write_summary)
 
 
 def decisions_for(area, labels=None):
     labels = labels or {}
-    decisions = {item["id"]: {"label": labels.get(item["id"], "REAL"), "confidence": 0.9, "review": False,
-                              "decided_by": "model"} for item in area.items}
+    decisions = {item["id"]: {"label": labels.get(item["id"], "REAL"), "title": f"Title of {item['id']}",
+                              "reason": f"Reason for {item['id']}.", "recommendation": f"Fix {item['id']}.",
+                              "review_hint": None, "review": False, "decided_by": "model"} for item in area.items}
     decisions |= {duplicate: {"label": "DUPLICATE", "duplicate_of": canonical, "decided_by": "tool"}
                   for duplicate, canonical in area.duplicates.items()}
     return decisions
@@ -39,8 +41,41 @@ def test_security_report_keeps_every_finding_exactly_once(tmp_path):
     assert sql["locations"] == [{"file": "src/app.py", "line": 4}] and sql["package"] is None
     lodash = next(entry for entry in report["entries"] if entry["source_ids"][0] == "D-0001")
     assert lodash["identifiers"]["cve"] == ["CVE-2021-23337"] and lodash["package"]["fixed_versions"] == ["4.17.21"]
-    assert all(entry["title"] is None for entry in report["entries"])  # texts come from the model
-    assert set(draft.inputs) == {entry["entry_id"] for entry in report["entries"]}
+    # The texts are those of the decisions; nothing was dropped by the pre-filter.
+    assert (sql["title"], sql["reason"], sql["recommendation"]) == ("Title of S-0001", "Reason for S-0001.",
+                                                                    "Fix S-0001.")
+    assert report["texts_missing"] == 0 and report["prefiltered"] == {"count": 0, "groups": []}
+    assert report["texts"] == {"summary_text": None, "run_notes": None}  # until the model wrote the summary
+    assert draft.facts["real_entries"][0] == {"id": "E-001", "severity": "high", "category": "dependency", "count": 1,
+                                              "package": "lodash", "title": "Title of D-0001",
+                                              "reason": "Reason for D-0001."}
+    assert "dropped_by_prefilter" not in draft.facts
+
+
+def test_findings_the_prefilter_dropped_are_kept_apart(tmp_path):
+    run = make_run(tmp_path)
+    add_security_groups(run)
+    area = security_items(run, SourceReader(project_of(run)))
+    decisions = decisions_for(area, {"S-0003": "NOISE"})
+    for item_id, probability in (("S-0001", 0.9), ("S-0004", 0.8), ("S-0005", 0.85), ("D-0003", 0.95)):
+        decisions[item_id] = dropped_decision({"label": "NOISE", "confidence": probability, "dropped": True,
+                                               "probabilities": {"RELEVANT": 0.1, "NOISE": probability}})
+    draft = build_report(area, decisions, run)
+    report = draft.report
+    listed = [source for entry in report["entries"] for source in entry["source_ids"]]
+    dropped = [source for group in report["prefiltered"]["groups"] for source in group["source_ids"]]
+    # S-0002 is a duplicate of S-0001: every finding is in exactly one place.
+    assert sorted(dropped) == ["D-0003", "S-0001", "S-0002", "S-0004", "S-0005"]
+    assert sorted(listed + dropped) == sorted([*decisions])
+    assert report["prefiltered"]["count"] == 4
+    typos = next(group for group in report["prefiltered"]["groups"] if group.get("rules") == ["c.raptor-typos"])
+    assert (typos["count"], typos["severities"]) == (2, {"note": 2})
+    assert typos["findings"][0] == {"id": "S-0004", "severity": "note", "version": None, "scope": "main",
+                                    "location": {"file": "src/app.py", "line": 1}, "probability": 0.8}
+    stats = report["statistics"]
+    assert (stats["input_findings"], stats["prefiltered"]) == (14, 4)
+    assert stats["by_label"] == {"REAL": 7, "NOISE": 1, "DUPLICATE": 2}  # only the reasoning model's, and duplicates
+    assert {"count": 1, "package": "requests"} in draft.facts["dropped_by_prefilter"]
 
 
 NOISE_IN_TESTS = {"S-0003": "NOISE", "S-0006": "NOISE", "S-0007": "NOISE"}
@@ -50,8 +85,9 @@ def test_security_report_groups_by_rule_and_label(tmp_path):
     run = make_run(tmp_path)
     add_security_groups(run)
     area = security_items(run, SourceReader(project_of(run)))
-    limits = InputConfig(group_samples=2, group_samples_with_code=1)
-    draft = build_report(area, decisions_for(area, NOISE_IN_TESTS), run, limits)
+    decisions = decisions_for(area, NOISE_IN_TESTS)
+    decisions["S-0005"] |= {"review": True, "review_hint": "Check it."}
+    draft = build_report(area, decisions, run, InputConfig(group_messages=1))
     report = draft.report
     # REAL of high, error or critical: one entry each; the others by rule (or package) and label; a group of one
     # is a single entry. Sorted by label, severity, size.
@@ -74,22 +110,46 @@ def test_security_report_groups_by_rule_and_label(tmp_path):
     assert typos["locations"] == [{"file": "src/app.py", "line": 1}, {"file": "src/app.py", "line": 3}]
     assert (typos["files"], typos["severities"], typos["identifiers"]["rule_ids"]) == (1, {"note": 2},
                                                                                        ["c.raptor-typos"])
-    # Every finding stays in the report, with its own decision.
-    assert [(finding["source_ids"], finding["confidence"]) for finding in typos["findings"]] == [
-        (["S-0004"], 0.9), (["S-0005"], 0.9)]
+    # Every finding stays in the report, with its own decision; the group shows the texts of one of them.
+    assert [(finding["source_ids"], finding["reason"], finding["review_hint"]) for finding in typos["findings"]] == [
+        (["S-0004"], "Reason for S-0004.", None), (["S-0005"], "Reason for S-0005.", "Check it.")]
+    assert (typos["title"], typos["texts_from"], typos["messages"]) == ("Title of S-0004", "S-0004", ["Possible typo"])
+    assert (typos["review"], typos["review_findings"], stats["review"]) == (True, 1, 1)
     tomcat = report["entries"][3]
     assert tomcat["package"]["installed_versions"] == ["9.0.1"]
     assert tomcat["package"]["fixed_versions"] == ["9.0.40", "9.0.43"]
     assert [finding["identifiers"]["other"] for finding in tomcat["findings"]] == [
         ["GHSA-aaaa-0000-0001"], ["GHSA-aaaa-0000-0002"], ["GHSA-aaaa-0000-0003"]]
-    # The model sees a group with its size and a few samples, the first ones with code.
-    shown = draft.inputs["E-006"]
-    assert (shown["id"], shown["label"], shown["count"], shown["rule"]) == ("E-006", "REAL", 2, "c.raptor-typos")
-    assert [sample["line"] for sample in shown["samples"]] == [1, 3]
-    assert "code" in shown["samples"][0] and "code" not in shown["samples"][1]
-    assert draft.inputs["E-004"]["package"] == "tomcat-embed-core" and len(draft.inputs["E-004"]["samples"]) == 2
-    assert draft.inputs["E-003"]["file"] == "src/other.py"  # a single finding as before
     assert [entry["count"] for entry in draft.facts["real_entries"]] == [1, 1, 1, 3, 1, 2]
+
+
+def test_a_group_shows_the_texts_of_its_most_severe_finding(tmp_path):
+    run = make_run(tmp_path)
+    add_security_groups(run)
+    area = security_items(run, SourceReader(project_of(run)))
+    next(item for item in area.items if item["id"] == "S-0005")["data"]["severity"] = "warning"
+    decisions = decisions_for(area)
+    report = build_report(area, decisions, run).report
+    assert next(entry for entry in report["entries"] if "S-0005" in entry["source_ids"])["texts_from"] == "S-0005"
+    # A finding without a valid answer has no texts to show, however severe it is.
+    decisions["S-0005"] = {"label": "REAL", "title": None, "reason": None, "recommendation": None,
+                           "review_hint": None, "review": True, "decided_by": "default"}
+    report = build_report(area, decisions, run).report
+    group = next(entry for entry in report["entries"] if "S-0005" in entry["source_ids"])
+    assert group["texts_from"] == "S-0004" and group["decided_by"] == "mixed" and report["texts_missing"] == 0
+
+
+def test_entries_without_texts_are_counted(tmp_path):
+    run = make_run(tmp_path)
+    area = security_items(run, SourceReader(project_of(run)))
+    decisions = decisions_for(area, {"S-0003": "NOISE"})
+    decisions["S-0003"]["recommendation"] = None  # not needed for NOISE
+    del decisions["D-0003"]  # never decided
+    decisions["D-0001"]["recommendation"] = None
+    report = build_report(area, decisions, run).report
+    assert report["texts_missing"] == 2
+    entry = next(entry for entry in report["entries"] if entry["source_ids"] == ["D-0003"])
+    assert (entry["label"], entry["decided_by"], entry["review"], entry["title"]) == ("REAL", "missing", True, None)
 
 
 def test_security_single_severity(tmp_path):
@@ -114,7 +174,7 @@ def test_security_single_severity_setting(tmp_path, value, error):
             load_config(config)
 
 
-def test_lint_report_statistics_and_patch(tmp_path):
+def test_quality_report_statistics_and_patch(tmp_path):
     run = make_run(tmp_path)
     area = code_quality_items(run, SourceReader(project_of(run)))
     noise = next(item["id"] for item in area.items if item["data"]["rule"] == "E501")
@@ -151,8 +211,9 @@ def test_static_findings_in_the_reports(tmp_path):
     assert (stats["input_findings"], stats["lint_findings"], stats["static_findings"]) == (8, 5, 3)
     smell = next(group for group in draft.report["groups"] if group["rule_id"] == "python:S1192")
     assert smell["category"] == "maintainability" and smell["count"] == 2
-    assert {"id": smell["group_id"], "tool": "sonarqube", "rule": "python:S1192", "category": "maintainability",
-            "scope": "main", "count": 2} in draft.facts["real_groups"]
+    assert {"id": smell["group_id"], "label": "REAL", "tool": "sonarqube", "rule": "python:S1192",
+            "category": "maintainability", "scope": "main", "severity": "warning", "count": 2,
+            "files": smell["files"], "title": smell["title"], "reason": smell["reason"]} in draft.entries
 
 
 def test_locations_by_file():
@@ -186,93 +247,123 @@ def test_test_report(tmp_path):
     assert stats["mutation"][0]["score"] == 0.5 and stats["coverage"][0]["line_rate"] == 0.6
 
 
-def test_validate_texts_by_label():
-    texts = {"id": "E-001", "title": " T ", "description": "D", "recommendation": "R", "reason": "x",
-             "review_hint": "null"}
-    assert validate_texts(texts, "REAL") == {"title": "T", "description": "D", "recommendation": "R",
-                                             "reason": None, "review_hint": None}
-    assert validate_texts(texts, "NOISE") == {"title": "T", "description": None, "recommendation": None,
-                                              "reason": "x", "review_hint": None}
-    assert validate_texts(texts | {"recommendation": ""}, "TEST_GAP") is None
-    assert validate_texts(texts | {"reason": ""}, "LOW_VALUE") is None
-    assert validate_texts(texts | {"title": ""}, "REAL") is None
+def test_validate_summary():
     assert validate_summary({"summary_text": "S", "change_types": ["a", ""]},
                             {"summary_text": "text", "change_types": "list"}) == {"summary_text": "S",
                                                                                   "change_types": ["a"]}
     assert validate_summary({"summary_text": ""}, {"summary_text": "text"}) is None
+    assert validate_summary(None, {"summary_text": "text"}) is None
 
 
-def writer_for(fake, area, **config):
-    return TextWriter(FakeClient(fake), ReportConfig(**config), area=area, language="English", retries=1,
-                      out=lambda text: None)
+def summarize(draft, fake, **config):
+    stats = SummaryStats()
+    write_summary(FakeClient(fake), ReasoningConfig(**config), draft, language="English", stats=stats,
+                  threat_model="Only src/ is shipped.")
+    return stats
 
 
-def test_texts_are_written_in_batches(tmp_path):
+def test_the_summary_is_one_request_per_area(tmp_path):
     run = make_run(tmp_path)
     area = security_items(run, SourceReader(project_of(run)))
     draft = build_report(area, decisions_for(area, {"S-0003": "NOISE"}), run)
     fake = FakeOllama()
-    stats = write_texts(draft, writer_for(fake, "security", entries_per_request=2))
-    assert stats.requests == 3  # 2 batches of entries, 1 summary
-    assert stats.complete and draft.report["texts_missing"] == 0
-    entries = draft.report["entries"]
-    assert entries[0]["title"] == "Title of E-001" and entries[0]["recommendation"] == "Fix E-001."
-    assert entries[3]["reason"] == "Reason for E-004." and entries[3]["description"] is None
+    stats = summarize(draft, fake)
+    assert (stats.requests, stats.entries, stats.summary_missing) == (1, 4, False)
     assert draft.report["texts"] == {"summary_text": "summary_text text.", "run_notes": "run_notes text."}
     body = fake.requests[0][1]
-    assert body["format"]["required"] == ["entries"] and body["think"] is True
-    assert "English" in body["messages"][0]["content"]
-    assert body["options"]["seed"] == 42 and body["options"]["num_ctx"] == 16384
+    system, user = (message["content"] for message in body["messages"])
+    assert "English" in system and "Only src/ is shipped." in system
+    assert body["format"]["required"] == ["summary_text", "run_notes"]
+    # The model sees the decisions with their reasons, but is not asked for the texts of the entries.
+    assert "Reason for S-0001." in user and "Write the texts of each" not in user
 
 
-def test_missing_entries_are_asked_again_then_left_empty(tmp_path):
+def test_an_empty_summary_is_asked_again_then_stays_empty(tmp_path):
     run = make_run(tmp_path)
     area = security_items(run, SourceReader(project_of(run)))
     draft = build_report(area, decisions_for(area), run)
     fake = FakeOllama()
-    fake.drop_ids = {"E-002"}  # the model never writes this entry
-    stats = write_texts(draft, writer_for(fake, "security", entries_per_request=10))
-    chats = [body for endpoint, body in fake.requests
-             if endpoint == "/api/chat" and "entries" in body["format"]["properties"]]
-    seeds = [body["options"]["seed"] for body in chats if '"E-002"' in body["messages"][1]["content"]]
-    assert seeds == [42, 43]  # asked alone with another seed, `retries` times
-    assert stats.invalid_answers == 2 and stats.texts_missing == 1 and not stats.complete
-    assert draft.report["entries"][1]["title"] is None and draft.report["entries"][0]["title"]
-    assert draft.report["texts_missing"] == 1
-
-
-def test_invalid_answer_of_a_batch_is_split(tmp_path):
-    run = make_run(tmp_path)
-    area = security_items(run, SourceReader(project_of(run)))
-    draft = build_report(area, decisions_for(area), run)
-    fake = FakeOllama()
-    original = fake._chat
-    sizes = []
-
-    def chat(body):
-        user = body["messages"][1]["content"]
-        count = user.count('"label":')
-        sizes.append(count)
-        if count > 2:  # e.g. the answer was cut off at num_predict
-            return {"message": {"content": '{"entries": [{"id": "E-0'}, "done_reason": "length"}
-        return original(body)
-
-    fake._chat = chat
-    stats = write_texts(draft, writer_for(fake, "security", entries_per_request=10))
-    assert sizes[:3] == [4, 2, 2] and stats.split_requests == 1 and stats.complete
-    assert stats.invalid_answers == 1
+    fake.empty_summary = True
+    stats = summarize(draft, fake, retries=2)
+    assert [body["options"]["seed"] for _, body in fake.requests] == [42, 43, 44]
+    assert stats.summary_missing and stats.invalid_answers == 3
+    assert draft.report["texts"] == {"summary_text": None, "run_notes": None}
 
 
 def test_summary_facts_are_shortened_to_fit_the_context(tmp_path):
     run = make_run(tmp_path)
-    area = code_quality_items(run, SourceReader(project_of(run)))
-    draft = build_report(area, decisions_for(area), run)
-    draft.facts["real_groups"] = [{"id": f"G-{index:03d}", "rule": "x" * 50} for index in range(2000)]
+    area = security_items(run, SourceReader(project_of(run)))
+    decisions = decisions_for(area)
+    decisions["S-0001"]["reason"] = "y" * 1000
+    draft = build_report(area, decisions, run)
+    assert max(len(entry["reason"]) for entry in draft.facts["real_entries"]) == 242  # 240 characters and " …"
+    draft.facts["real_entries"] = [{"id": f"E-{index:03d}", "rule": "x" * 50} for index in range(2000)]
     fake = FakeOllama()
-    writer = writer_for(fake, "code_quality", num_ctx=4096, num_predict=1024)
-    writer.write_summary(draft)
-    user = fake.requests[-1][1]["messages"][1]["content"]
-    facts = json.loads(user[user.index("{"):])
-    assert len(user) + len(writer.system) <= (4096 - 1024) * 2.5
-    assert facts["real_groups_left_out"] > 0
+    summarize(draft, fake, num_ctx=4096, num_predict=1024)
+    system, user = (message["content"] for message in fake.requests[-1][1]["messages"])
+    facts = json.JSONDecoder().raw_decode(user, user.index("{\n"))[0]  # the prompt's text may follow the facts
+    assert len(user) + len(system) <= (4096 - 1024) * 2.5
+    assert facts["real_entries_left_out"] > 0
+
+
+def quality_request(draft, **config):
+    """The groups ({{ENTRIES}}) and facts ({{FACTS}}) the model got for the code quality summary."""
+    fake = FakeOllama()
+    summarize(draft, fake, **config)
+    assert len(fake.requests) == 1
+    system, user = (message["content"] for message in fake.requests[0][1]["messages"])
+    assert len(user) + len(system) <= ReasoningConfig(**config).input_chars()
+    decoder = json.JSONDecoder()
+    groups, end = decoder.raw_decode(user, user.index("[\n"))
+    return groups, decoder.raw_decode(user, user.index("{\n", end))[0]
+
+
+def test_the_code_quality_summary_gets_titles_and_shortened_reasons(tmp_path):
+    run = make_run(tmp_path)
+    area = code_quality_items(run, SourceReader(project_of(run)))
+    decisions = decisions_for(area, {"L-002": "NOISE"})
+    decisions["L-001"] |= {"reason": "y" * 1000, "review_hint": "Check the import."}
+    decisions["L-002"]["recommendation"] = None
+    draft = build_report(area, decisions, run)
+    texts = {group["source_ids"][0]: {key: group[key] for key in ("title", "reason", "recommendation", "review_hint")}
+             for group in draft.report["groups"]}
+    assert texts["L-001"] == {"title": "Title of L-001", "reason": "y" * 1000, "recommendation": "Fix L-001.",
+                              "review_hint": "Check the import."}  # the report has them without the summary
+    groups, facts = quality_request(draft)
+    by_title = {group["title"]: group for group in groups}
+    assert by_title["Title of L-001"]["reason"] == "y" * 240 + " …"  # shortened, as in the security summary
+    assert not {"recommendation", "review_hint"} & {key for group in groups for key in group}
+    assert by_title["Title of L-002"]["label"] == "NOISE"
+    assert [group["id"] for group in groups] == [group["group_id"] for group in draft.report["groups"]]
+    assert "real_groups" not in facts and facts["statistics"]["groups"] == len(groups)  # each group only once
     assert draft.report["texts"]["change_types"] == ["indentation"]
+
+
+def many_groups(draft, real, filtered):
+    texts = {"title": "A title", "reason": "y" * 240 + " …"}  # as build_quality shortens it
+    draft.entries = [{"id": f"G-{index:03d}", "label": "REAL" if index < real else "NOISE", "rule": "x" * 20, **texts}
+                     for index in range(real + filtered)]
+    draft.facts["patch_sample"] = "p" * 30000
+    return draft
+
+
+@pytest.mark.parametrize("real, filtered, with_reason", [(15, 5, "all"), (90, 10, "some")])
+def test_many_groups_the_most_important_ones_keep_their_reason(tmp_path, real, filtered, with_reason):
+    run = make_run(tmp_path)
+    area = code_quality_items(run, SourceReader(project_of(run)))
+    groups, facts = quality_request(many_groups(build_report(area, decisions_for(area), run), real, filtered))
+    assert len(groups) == real + filtered and "groups_left_out" not in facts
+    assert all(group["title"] for group in groups)
+    fields = ["reason" in group for group in groups]
+    assert with_reason == ("all" if all(fields) else "some" if any(fields) else "none")
+    assert fields == sorted(fields, reverse=True)  # the first groups, the most important ones
+    assert len(facts["patch_sample"]) >= 1000
+
+
+def test_too_many_groups_are_left_out_and_counted(tmp_path):
+    run = make_run(tmp_path)
+    area = code_quality_items(run, SourceReader(project_of(run)))
+    groups, facts = quality_request(many_groups(build_report(area, decisions_for(area), run), 1000, 10))
+    assert facts["groups_left_out"] == 1010 - len(groups) > 0
+    assert groups[0]["id"] == "G-000" and sum(group["label"] == "NOISE" for group in groups) == 10
+

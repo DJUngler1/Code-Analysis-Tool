@@ -405,7 +405,7 @@ def test_incomplete_step_6_exits_with_9(monkeypatch, make_project, capsys, tmp_p
     fake_linting(monkeypatch, LintingResult(tmp_path / "run", [ToolRun("Python", "ruff check", Status.OK)]))
     security = AreaRun("security", Status.PARTIAL, items=4, notes=["texts missing"],
                        statistics={"input_findings": 6, "by_label": {"REAL": 3, "NOISE": 1},
-                                   "real_by_severity": {"high": 2, "medium": 1}, "low_confidence": 1})
+                                   "real_by_severity": {"high": 2, "medium": 1}, "review": 1})
     step6_calls.result = EvaluationResult(
         tmp_path / "run",
         [security, AreaRun("test_quality", notes=["Step 5 did not run: no results to evaluate."])],
@@ -416,12 +416,23 @@ def test_incomplete_step_6_exits_with_9(monkeypatch, make_project, capsys, tmp_p
     out = capsys.readouterr().out
     assert step6_calls == [tmp_path / "run"]
     assert "Step 6 – LLM evaluation and audit" in out
-    assert ("security: 3 REAL of 6 findings (2 high, 1 medium); 1 decision with low confidence "
-            "(see the review list) – partial (texts missing)") in out
+    assert ("security: 3 REAL of 6 findings (2 high, 1 medium); 1 decision to review "
+            "(see the audit's review list) – partial (texts missing)") in out
     assert "test quality: skipped (Step 5 did not run: no results to evaluate.)" in out
     assert "Error: Ollama stopped answering" in out
     assert f"Audit: {tmp_path / 'run' / 'audit.md'}" in out
     assert "Step 6 incomplete." in out
+
+
+def test_step_6_summary_names_the_pre_filter():
+    from scheduler.cli import format_evaluation
+
+    security = AreaRun("security", Status.OK, items=4,
+                       statistics={"input_findings": 6, "by_label": {"REAL": 2}, "real_by_severity": {"high": 2},
+                                   "review": 1, "prefiltered": 2})
+    text = format_evaluation(EvaluationResult(None, [security]))
+    assert ("security: 2 REAL of 6 findings (2 high); 2 dropped by the pre-filter; "
+            "1 decision to review") in text
 
 
 @requires_git
@@ -504,7 +515,19 @@ def test_evaluate_with_resume(monkeypatch, tmp_path, capsys, step6_calls):
     step6_calls.result = EvaluationResult(run)
     assert main(["--evaluate", str(run), "--resume"]) == 0
     assert step6_calls == [run.resolve()] and step6_calls.resumed == [True]
-    assert "reusing its decisions where possible (--resume)" in capsys.readouterr().out
+    assert "going on with its earlier evaluation (--resume)" in capsys.readouterr().out
+
+
+def test_resume_refuses_the_evaluation_of_an_earlier_version(monkeypatch, tmp_path, capsys, step6_calls,
+                                                             threat_model_calls):
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "results"))
+    run = make_run_folder(tmp_path)
+    log = run / "step6-llm-evaluation" / "security" / "requests" / "001-decision.json"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"endpoint": "/v1/systemone", "request": {}, "response": {}}')  # no digest: written before
+    assert main(["--evaluate", str(run), "--resume"]) == 1
+    assert "evaluated by an earlier version of the tool" in capsys.readouterr().out
+    assert step6_calls == [] and threat_model_calls.copies == [] and log.is_file()  # nothing was touched
 
 
 def test_resume_needs_evaluate(capsys):

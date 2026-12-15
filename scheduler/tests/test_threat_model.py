@@ -4,7 +4,7 @@ import json
 import re
 
 import pytest
-from evaluation_data import REPORT_MODEL, FakeClient, FakeOllama
+from evaluation_data import REASONING_MODEL, FakeClient, FakeOllama
 
 from scheduler.config import Settings
 from scheduler.evaluation.threat import run_threat_model
@@ -121,7 +121,7 @@ def test_questions_draft_and_confirmation(tmp_path):
                                "untrusted_inputs": "Image files of players", "shipping": "(no answer)"}
     assert [entry["file"] for entry in info["documentation"]] == ["README.md", "SECURITY.md", "docs/guide.md"]
     (endpoint, body), = [request for request in fake.requests if request[0] == "/api/chat"]
-    assert body["model"] == REPORT_MODEL and body["format"]["required"] == [key for key, _, _ in SECTIONS]
+    assert body["model"] == REASONING_MODEL and body["format"]["required"] == [key for key, _, _ in SECTIONS]
     user = body["messages"][1]["content"]
     assert "A game library\nfor desktop and Android" in user and "===== README.md =====" in user
     assert '"primary": "Java"' in user

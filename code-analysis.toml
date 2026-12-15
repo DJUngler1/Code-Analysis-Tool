@@ -110,11 +110,13 @@ time_limit_minutes = 60
 # ---------------------------------------------------------------------------
 # Step 6: LLM evaluation with Ollama. Definition: docs/LLMAudit/README.md
 #
-# Two models: a decision model labels each finding (or group of findings), a
-# reasoning model writes the reports from these labels. The final audit
-# (audit.md, audit.json) is built from the reports by the tool itself. The two
-# models are never loaded at the same time: the tool unloads the decision model
-# before the reasoning model starts, and that one at the end.
+# A reasoning model decides every finding (or group of findings), gives its
+# reasons and writes a summary per area. Before that, an optional pre-filter
+# (a decision model) drops the security findings that are noise according to
+# the threat model, if it is sure. The reports and the final audit (audit.md,
+# audit.json) are built by the tool itself. The two models are never loaded at
+# the same time: the tool unloads the decision model before the reasoning model
+# starts, and that one at the end.
 # Every key has a default; a key that is not listed here is an error.
 
 [llm]
@@ -131,38 +133,45 @@ code_context_lines = 10         # lines of code before and after the finding; wi
 security_excerpt = "calls"      # code of a security finding: "lines" (code_context_lines around it) or "calls" (the function with the finding up to 3 lines after it and the functions called there, also in other files)
 call_depth = 2                  # "calls": levels of called functions (1 = only those called by the finding's function), at most 5
 strip_comments = true           # leave comments out of the code the models see (line numbers stay); for benchmarks whose comments tell which code is safe, false for real projects
-group_samples = 5               # sample locations per group of findings (code quality and security groups)
+group_samples = 5               # sample locations per group of findings (code quality)
 group_samples_with_code = 3     # how many of these samples include a code excerpt (at most group_samples)
-group_messages = 3              # different messages shown per group
-security_single_severity = "high"  # REAL security findings of this severity or higher get a text of their own ("high": also error, critical); the others get one text per rule (or package) and label
+group_messages = 3              # different messages shown per group (code quality; also in the report's security groups)
+security_single_severity = "high"  # REAL security findings of this severity or higher get an entry of their own in the report ("high": also error, critical); the others are grouped by rule (or package) and label
 failed_tests_per_group = 5      # test names shown per group of failed tests
 failure_message_chars = 600     # characters of the failure message of a group of failed tests
 declaration_chars = 300         # characters of the declarations (classes, functions) of a weakly tested file
-weak_line_rate = 0.5            # source files below this line coverage (0.5 = 50 %) are labeled as weakly tested
+weak_line_rate = 0.5            # source files below this line coverage (0.5 = 50 %) count as weakly tested
 diff_example_lines = 10         # lines of the formatter example diff copied into the report
 patch_sample_kib = 32           # KiB of changes.patch the reasoning model reads to name the kinds of formatter change
 
-# Decision model, called through Ollama's decision endpoint (/v1/systemone).
-# Every finding (or group of findings) is one question; the model chooses one
-# label per question and returns the probability of each label. The rules are
-# the shared input of a request. Ollama scores every question with its own copy
-# of the shared input, so the memory a request needs grows with the number of
-# questions: on a Mac with 32 GB, requests with 24 to 32 questions (30 KB) used
-# up the memory; requests with 8 questions took about 2 seconds.
-[llm.decision]
-model = "pplx-decider-flash:latest"  # the decision model; it must be installed (`ollama pull <model>`)
+# Pre-filter: a decision model, called through Ollama's decision endpoint
+# (/v1/systemone), drops security findings before the reasoning model decides.
+# It judges one thing: can the finding matter under the project's threat model?
+# It returns a probability for RELEVANT and NOISE, and a finding is dropped only
+# from min_probability on. It sees no code and does not judge whether a finding is
+# right. Code quality and tests are not filtered (they do not use the threat
+# model); without a threat model the pre-filter is skipped.
+# Ollama scores every question with its own copy of the shared input, so the
+# memory a request needs grows with the number of questions: on a Mac with
+# 32 GB, requests with 24 to 32 questions (30 KB) used up the memory; requests
+# with 8 questions took about 2 seconds.
+[llm.prefilter]
+enabled = true                       # false: the reasoning model decides every finding; the model below is then not needed
+model = "clef:27b"                   # the decision model; it must be installed (`ollama pull <model>`)
+min_probability = 0.8                # a finding is dropped if the model gives NOISE at least this probability (above 0.5, at most 1.0). 0.8: on the OWASP Benchmark no finding of a real vulnerability reached it in 7 runs with 3 models; from 0.7 on, up to 25 did (measured with the earlier prompt of three labels)
 timeout_seconds = 300                # time limit per request, including loading the model
 retries = 2                          # repetitions of a failed request with one question (larger requests are split instead)
 keep_alive = "10m"                   # how long Ollama keeps the model loaded between requests ("10m", or seconds)
 max_questions = 1                    # questions (findings) per request; the endpoint allows at most 64. 1: Perplexity reports a higher Decision Index for pplx-decider-flash with one question per request (60.05 instead of 58.88); more requests
 max_input_kib = 20                   # text per request in KiB: the shared input once per question, plus the questions
-review_confidence = 0.6              # decisions with a lower confidence are flagged for review in the audit
 
 # Reasoning model, called through Ollama's chat endpoint (/api/chat) with a
-# JSON schema for the answer. It needs a build with structured output: GGUF
-# (llama.cpp), not MLX, which answers "HTTP 501: structured output is unavailable".
-[llm.report]
-model = "gpt-oss:20b"   # the reasoning model; it must be installed (`ollama pull <model>`)
+# JSON schema for the answer. It decides every finding (label, reason, title,
+# recommendation, review hint) and summarizes each area. It needs a build with
+# structured output: GGUF (llama.cpp), not MLX, which answers "HTTP 501:
+# structured output is unavailable".
+[llm.reasoning]
+model = "gpt-oss:20b"          # the reasoning model; it must be installed (`ollama pull <model>`)
 timeout_seconds = 900          # time limit per request, including loading the model and its reasoning
 retries = 2                    # repetitions of a failed request, and of an answer that is not valid (with another seed)
 keep_alive = "10m"             # how long Ollama keeps the model loaded between requests ("10m", or seconds)
@@ -174,27 +183,27 @@ top_p = 1.0                    # only tokens within this cumulative probability 
 seed = 42                      # random seed for reproducible answers; a repeated request uses seed + 1, seed + 2, ...
 num_ctx = 16384                # context window in tokens: prompt and answer together (more needs more memory)
 num_predict = 6144             # maximum tokens per answer, including the reasoning; must be smaller than num_ctx
-entries_per_request = 10       # report entries written per request (fewer if they do not fit the context window)
-chars_per_token = 2.5          # estimate used to fit entries into num_ctx; lower is safer, higher packs more per request
+findings_per_request = 1       # findings (or groups) decided per request (fewer if they do not fit the context window). 1: the model concentrates on one finding; more is faster, but it has to keep several findings apart
+chars_per_token = 2.5          # estimate used to fit findings into num_ctx; lower is safer, higher packs more per request
 
 # Optional: the reasoning model's settings for one area. Every key of
-# [llm.report] except model is possible; keys not set here come from [llm.report].
-[llm.report.security]
-# think = "high"               # e.g. reason more for the security texts
+# [llm.reasoning] except model is possible; keys not set here come from [llm.reasoning].
+[llm.reasoning.security]
+# think = "high"               # e.g. reason more for the security decisions
 
-[llm.report.code_quality]
-# think = "low"                # e.g. reason less for the code quality texts
-# entries_per_request = 15     # e.g. more groups per request
+[llm.reasoning.code_quality]
+# think = "low"                # e.g. reason less for the code quality decisions
+# findings_per_request = 5     # e.g. several groups per request
 
-[llm.report.test_quality]
-# num_predict = 8192           # e.g. longer answers for the test assessments
+[llm.reasoning.test_quality]
+# findings_per_request = 5     # e.g. several files or mutants per request
 
 # Threat model of the project (before step 2; what belongs in it and how to write it: README "Threat model
 # (before step 2)"): who can reach the software, what an attacker controls, what the code does with it, which
-# protection is in place and what is shipped. The security decisions and reports of step 6 get the confirmed
-# text. A threat model committed to the project as .code-analysis/threat-model.md is always used as it is; the
+# protection is in place and what is shipped. The pre-filter and the security decisions of step 6 get the
+# confirmed text. A threat model committed to the project as .code-analysis/threat-model.md is always used as it is; the
 # settings below only apply when a project has no confirmed threat model yet.
 [llm.threat_model]
-create = "manual"              # "manual": the tool writes a template with a hint per section, you write the threat model and confirm it (no model); "generate": you answer three questions, the reasoning model of [llm.report] drafts it from them and the project's README, SECURITY.md and docs/ (not the code), you correct and confirm it. On the OWASP Benchmark the draft of gpt-oss:20b named sinks as inputs and wrong folders as shipped
+create = "manual"              # "manual": the tool writes a template with a hint per section, you write the threat model and confirm it (no model); "generate": you answer three questions, the reasoning model ([llm.reasoning]) drafts it from them and the project's README, SECURITY.md and docs/ (not the code), you correct and confirm it. On the OWASP Benchmark the draft of gpt-oss:20b named sinks as inputs and wrong folders as shipped
 docs_kib = 24                  # KiB of README, SECURITY.md and docs/ the reasoning model reads for the draft (less if num_ctx is smaller); only for "generate"
-context_chars = 2500           # characters of the confirmed threat model the security decisions and reports see; longer ones are cut (each decision request repeats it per question: for libgdx up to about 1200 characters cost no extra requests)
+context_chars = 2500           # characters of the confirmed threat model the models see; longer ones are cut (every security request repeats it)

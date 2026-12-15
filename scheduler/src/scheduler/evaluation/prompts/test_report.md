@@ -1,10 +1,18 @@
-# Test quality – report model
+# Test quality – report
 
-Prompt of the reasoning model (/api/chat with a JSON schema) for the test
-quality report (step 5). The tool groups failed tests with the same failure
-message, lists the weakly tested files and the surviving mutants, counts,
-sorts and numbers them. The model only writes texts. Sections as in
-security_report.md; this introduction is not sent.
+Prompt of the reasoning model (/api/chat with a JSON schema) for the summary of
+the test quality report (step 5). The tool groups failed tests with the same
+failure message, lists the weakly tested files and the surviving mutants,
+counts, sorts and numbers them. The texts of the entries come from the
+decisions (test_failure_decision.md, test_file_decision.md,
+test_mutant_decision.md). The model only summarizes and assesses. Sections as
+in security_report.md; this introduction is not sent.
+
+**TODO for the user:** `## System` still describes the report as it was when a
+separate model labeled the findings ("A classification model ... has labeled",
+"If you believe a decision is wrong ...", `low_confidence`). `## Entries` is no
+longer sent: the texts of the entries come with the decisions. It stays as a
+source for `## Answer` in the decision prompts and can be deleted.
 
 ## System
 
@@ -42,6 +50,9 @@ Entries:
 
 ## Summary
 
+Facts of the report (statistics, suites, runs, coverage, mutation testing, the entries):
+{{FACTS}}
+
 Write the overview of the test quality report:
 
 - `summary_text`: 3–6 sentences: the overall state of the tests, the most important problems (refer to entries by their id, e.g. E-001) and what to do first.
@@ -51,6 +62,3 @@ Write the overview of the test quality report:
 - `run_notes`: limitations of this run that the facts show, e.g. suites that could not run, tests without network, a time limit, languages without tests. An empty string if there are none.
 
 Write an empty string for an assessment the facts give nothing for (e.g. no mutation testing ran).
-
-Facts of the report (statistics, suites, runs, coverage, mutation testing, the entries):
-{{FACTS}}

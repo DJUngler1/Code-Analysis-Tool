@@ -1,8 +1,11 @@
-# Test quality, surviving mutants – decision model
+# Test quality, surviving mutants – decision
 
-Prompt of the decision model (/v1/systemone) for the mutants of step 5 that
-the tests ran but did not detect (status Survived). Sections as in
+Prompt of the reasoning model (/api/chat with a JSON schema) for the mutants of
+step 5 that the tests ran but did not detect (status Survived). Sections as in
 security_decision.md; this introduction is not sent.
+
+**TODO for the user:** `## Answer` is a draft by Claude (14.12.2026); check and
+adapt it, and the other sections for the reasoning model.
 
 ## Context
 
@@ -16,8 +19,9 @@ Run: {{RUN_CONTEXT}}
 
 ## Question
 
-What does it mean that the tests did not detect this mutant?
 {{ITEM}}
+
+What does it mean that the tests did not detect this mutant?
 
 ## Labels
 
@@ -32,3 +36,15 @@ Detecting this change has little value: logging, messages, toString or debug out
 ### POSSIBLY_EQUIVALENT
 
 The change probably cannot alter the observable behaviour (an equivalent mutant), e.g. a boundary that cannot be reached or a value that is overwritten before it is used.
+
+## Answer
+
+Answer with one decision per mutant, with its `id`:
+
+- `reason`: 1–3 sentences: what the change does and the facts that decide the label. For TEST_GAP which behaviour no test checks. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
+- `label`: exactly one of the labels above.
+- `title`: a short title, at most 10 words.
+- `recommendation`: for TEST_GAP a concrete next step, e.g. which assertion is missing. For the other labels an empty string.
+- `review_hint`: one sentence if a person should check the decision, e.g. because information is missing. Otherwise an empty string.
+
+Write all texts in {{REPORT_LANGUAGE}}. Keep labels, tool names, ids, code and paths unchanged. Answer only with JSON in the requested format.

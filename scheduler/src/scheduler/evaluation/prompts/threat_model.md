@@ -4,9 +4,9 @@ Prompt of the reasoning model (Ollama's /api/chat with a JSON schema) for the
 draft of the project's threat model (scheduler/threat_model.py). The user
 answers three questions; the model turns the answers, facts the tool found and
 the project's own documentation into a short draft. The user reads, corrects
-and confirms the draft; only the confirmed text is used in step 6 (security
-decisions and reports). The tool reads the sections below; this introduction
-is not sent.
+and confirms the draft; only the confirmed text is used in step 6 (pre-filter,
+security decisions and summary). The tool reads the sections below; this
+introduction is not sent.
 
 - `## System` is the system message.
 - `## Request` is the user message. `{{ANSWERS}}` becomes the user's answers,
@@ -16,6 +16,11 @@ is not sent.
 
 The JSON format of the answer is given by the tool (schema), not by the prompt.
 The tool renders the answer as Markdown with fixed headings.
+
+**TODO for the user:** `## System` still says "A classification model will
+later use it". Since 14.12.2026 the pre-filter (decision model, only whether a
+finding can matter) and the reasoning model (security decisions and summary)
+use the threat model.
 
 ## System
 
@@ -32,8 +37,6 @@ Rules:
 
 ## Request
 
-Write the threat model of this project.
-
 Answers of the user:
 {{ANSWERS}}
 
@@ -42,3 +45,5 @@ Facts the tool found:
 
 Documentation of the project:
 {{PROJECT_DOCS}}
+
+Write the threat model of this project.

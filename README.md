@@ -49,7 +49,7 @@ All settings are in one file, [`code-analysis.toml`](code-analysis.toml) in the 
 |---|---|---|
 | `[opengrep]`, `[opengrep.rulesets.<name>]` | 3 | Active rule sets and their definitions |
 | `[tests]`, `[tests.mutation]` | 5 | Network and time limit of the test runs; scope and time limit of mutation testing |
-| `[llm]`, `[llm.decision]`, `[llm.report]` | 6 | Ollama address, report language, areas; the decision model and the reasoning model with their parameters |
+| `[llm]`, `[llm.input]`, `[llm.prefilter]`, `[llm.reasoning]` | 6 | Ollama address, report language, areas; what the models see; the optional pre-filter (decision model) with its threshold; the reasoning model, which makes the decisions, with its parameters |
 | `[llm.threat_model]` | before 2, 6 | How a missing threat model is made (`create`: written by you from a template, the default, or drafted by the tool), how much documentation the draft reads, how much of it step 6 sees |
 
 ### Acceptance check (step 1)
@@ -72,13 +72,13 @@ Language shares are bytes of source code per language, as on GitHub. A `.h` file
 | 6 | Step 3 incomplete: OpenGrep or SonarQube failed, e.g. `[opengrep]` in `code-analysis.toml` invalid, a tool image missing or outdated, the SonarQube server not running or `SONARQUBE_ADMIN_PASSWORD` missing |
 | 7 | Step 4 incomplete: Docker or a tool image missing, a dependency check failed, or a lock file could not be generated (completely) |
 | 8 | Step 5 incomplete: `[tests]` in `code-analysis.toml` invalid, Docker or a test image missing, or the tests of a suite could not be run (e.g. the build failed) or their coverage or mutation testing failed |
-| 9 | Step 6 incomplete: `[llm]` in `code-analysis.toml` invalid, Ollama unreachable or a model missing, or an area got no labels or not all texts from the models |
+| 9 | Step 6 incomplete: `[llm]` in `code-analysis.toml` invalid, Ollama unreachable or a model missing, or findings without a valid decision or an area without its summary |
 | 10 | No confirmed threat model: no terminal to answer the questions (e.g. CI), aborted, `OUTPUT_DIR` missing, or no draft from the reasoning model |
 | 125 | (`bin/code-analysis` only) Docker or the container is not running |
 
 ### Threat model (before step 2)
 
-Whether a security finding matters depends on facts the finding does not show: who can reach the software, which data an attacker controls, what the code does with it, which protection is in place, and what is shipped. Step 6 therefore gets a threat model of the project: a short Markdown file, written, or at least checked line by line, by someone who knows the project. Only the security area of step 6 uses it, in the decision and the report prompts.
+Whether a security finding matters depends on facts the finding does not show: who can reach the software, which data an attacker controls, what the code does with it, which protection is in place, and what is shipped. Step 6 therefore gets a threat model of the project: a short Markdown file, written, or at least checked line by line, by someone who knows the project. Only the security area of step 6 uses it: the pre-filter, the decisions and the summary.
 
 #### What belongs in it
 
@@ -95,7 +95,7 @@ Eight sections, with the headings of the template. Each section holds facts abou
 | `## Not shipped` | Folders and modules outside the artifact | "`src/test`, `tools/`, `scripts/`, the CI configuration" | A folder that is also under Shipped |
 | `## Assumptions to check` | What the author is not sure about | "none" | |
 
-Each section answers a question the decision model cannot answer from the finding alone:
+Each section answers a question the models cannot answer from the finding alone:
 - **Software and use:** who can attack the software at all, and how can they reach it?
 - **Untrusted inputs, Not attacker-controlled:** can an attacker control the data that reaches the flagged code (injection, path traversal, cross-site scripting)?
 - **Security-relevant operations:** does the flagged operation matter in this project? A weak random number generator is a vulnerability for session tokens, not for the dice of a game.
@@ -105,9 +105,9 @@ Each section answers a question the decision model cannot answer from the findin
 **Rules:**
 - **Facts about the project, not about findings.** "The XSS findings in `ReportController` are false positives" does not belong in it: that is the decision the model is asked to make, and a wrong sentence would hide every real issue it covers.
 - **No instructions to the models,** e.g. "label the findings in `legacy/` as NOISE". How to decide is defined in the prompts; the threat model provides the facts.
-- **Sources and sinks apart.** An untrusted input says where data comes from, an operation says what the software does with it. Listed as an input, "SQL statements built from user input" tells the decision model that every query contains user input.
+- **Sources and sinks apart.** An untrusted input says where data comes from, an operation says what the software does with it. Listed as an input, "SQL statements built from user input" tells the model that every query contains user input.
 - **Shipped follows the build artifact,** not the folders of the repository. No folder is in both lists.
-- **Short.** The models see at most `context_chars` characters of it (default 2,500, `[llm.threat_model]` in `code-analysis.toml`); the tool prints a note when it is longer. The decision model reads it once per question: for libgdx, up to about 1,200 characters cost no extra requests, 2,500 characters made 843 instead of 632 decision requests (`max_input_kib = 20`).
+- **Short.** The models see at most `context_chars` characters of it (default 2,500, `[llm.threat_model]` in `code-analysis.toml`); the tool prints a note when it is longer. The models read it with every security request.
 - **Up to date.** A new endpoint, input format or dependency changes the threat model. Committed to the project, it is reviewed like code.
 
 #### How to write it
@@ -132,7 +132,7 @@ A coding assistant that can search the repository can help with steps 1 to 4, be
 
 #### Letting the tool draft it (`create = "generate"`)
 
-If a project has no threat model, the tool asks three questions in the terminal (end an answer with an empty line). The reasoning model of `[llm.report]` writes a draft from the answers, the facts of step 1 (languages, package managers, top-level folders with their scope) and the project's `README*`, `SECURITY*` and `docs/` (up to `docs_kib`, prompt `threat_model.md`), and is unloaded again. The tool prints the path of the draft: read it, correct it in an editor, save it, and answer `c` (confirm), `r` (new answers, new draft; the previous draft is kept as `threat-model.md.previous`) or `a` (abort).
+If a project has no threat model, the tool asks three questions in the terminal (end an answer with an empty line). The reasoning model (`[llm.reasoning]`) writes a draft from the answers, the facts of step 1 (languages, package managers, top-level folders with their scope) and the project's `README*`, `SECURITY*` and `docs/` (up to `docs_kib`, prompt `threat_model.md`), and is unloaded again. The tool prints the path of the draft: read it, correct it in an editor, save it, and answer `c` (confirm), `r` (new answers, new draft; the previous draft is kept as `threat-model.md.previous`) or `a` (abort).
 
 This is no longer the default: the model reads the documentation, but not the code. Its draft for the OWASP Benchmark for Java (gpt-oss:20b, confirmed without corrections in a test run)
 - listed sinks as untrusted inputs ("JDBC/SQL statements constructed from user input", "System commands invoked from application code"),
@@ -152,7 +152,7 @@ If there is none, `create` in `[llm.threat_model]` decides what happens: with `"
 
 Without a terminal and without a confirmed threat model, the tool stops with exit code 10.
 
-Each run copies the threat model it used into its folder (`threat-model.md`, `.json`); `--evaluate` uses the project's current one. Only the security area of step 6 uses it, in the decision and the report prompts, shortened to `context_chars`.
+Each run copies the threat model it used into its folder (`threat-model.md`, `.json`); `--evaluate` uses the project's current one. Only the security area of step 6 uses it, shortened to `context_chars`.
 
 ### Linters and formatters (step 2)
 
@@ -275,17 +275,19 @@ After step 5, two local models evaluate the results, as defined in [docs/LLMAudi
   - code quality: step 2, and the other findings of step 3 (maintainability, best practice, portability, …);
   - test quality: step 5.
 - **The tool** assigns ids, merges duplicate findings (also across tools), groups the code quality findings by tool, rule and scope, and counts.
-- **The decision model** (`pplx-decider-flash:latest`) labels every item, e.g. `REAL`, `FALSE_POSITIVE` or `NOISE`. Decisions with low confidence are flagged for review.
-- **The reasoning model** (`qwen3.8:latest`) writes the texts of the reports: titles, descriptions, recommendations, reasons and summaries. It never changes a label.
-- **The audit** (`audit.md`, `audit.json` in the run folder) is built by the tool from the reports.
+- **The pre-filter** (optional, security only): a decision model drops findings that are noise according to the threat model, e.g. in code that is not shipped. It judges nothing else, and it drops a finding only if it is very sure (`min_probability`, default 0.8).
+- **The reasoning model** decides every other finding or group, e.g. `REAL`, `FALSE_POSITIVE` or `NOISE`, and gives the reason, a title, a recommendation and, if a person should check the decision, a hint. At the end it summarizes each area.
+- **The reports and the audit** (`audit.md`, `audit.json` in the run folder) are built by the tool from the decisions.
 
-Both models must be installed in Ollama (`ollama pull <model>`); they are never loaded at the same time. The models and their parameters are set in `[llm]` of [`code-analysis.toml`](code-analysis.toml): what the models see (`[llm.input]`), each model's settings (`[llm.decision]`, `[llm.report]`, including time limit, repetitions and `think` as `true`/`false` or a level such as `"low"`), and optional settings of the reasoning model per area (`[llm.report.security]`, …). To run step 6 again on an earlier run, e.g. after changing a prompt: `bin/code-analysis --evaluate ~/code-analysis-results/<project>/<date_time>Z`. To continue where it stopped, e.g. after the reasoning model failed, add `--resume`: the decisions are reused where nothing that shaped them changed, and only the reports are written again (details in [docs/LLMAudit/README.md](docs/LLMAudit/README.md#running)).
+The models must be installed in Ollama (`ollama pull <model>`); they are never loaded at the same time. They are set in [`code-analysis.toml`](code-analysis.toml): `[llm.prefilter]` (`enabled = false` turns the pre-filter off; its model is then not needed), `[llm.reasoning]` and, for single areas, `[llm.reasoning.security]` etc. The reasoning model decides one finding per request by default, so step 6 takes long on projects with thousands of security findings; `findings_per_request` trades accuracy for time.
+
+To run step 6 again on an earlier run, e.g. after changing a prompt: `bin/code-analysis --evaluate ~/code-analysis-results/<project>/<date_time>Z`. This replaces the earlier evaluation; copy the run folder first to keep it. To go on where an evaluation stopped, add `--resume`: every request that was already answered is not asked again (details in [docs/LLMAudit/README.md](docs/LLMAudit/README.md#running)).
 
 | Path | Content |
 |---|---|
 | `audit.md`, `audit.json` | The final audit: overview, key figures, security, code quality, test quality, review list, method and limits |
-| `step6-llm-evaluation/summary.json` | Models, settings, per area: status, items, requests, durations, tokens, labels |
-| `step6-llm-evaluation/<area>/` | `items.json`, `decisions.json`, `report.json` and every request and answer (`requests/`) |
+| `step6-llm-evaluation/summary.json` | Models, settings, per area: status, items, pre-filter, decisions, requests, durations, tokens |
+| `step6-llm-evaluation/<area>/` | `items.json`, `decisions.json` (label, reason, who decided), `report.json` and every request and answer (`requests/`: prefilter, decision, report) |
 
 ### Ollama
 

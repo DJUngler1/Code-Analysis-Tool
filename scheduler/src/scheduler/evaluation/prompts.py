@@ -4,10 +4,14 @@ Each file starts with an introduction for humans that is not sent. The `## `
 sections below it are the parts the tool uses; placeholders are written
 `{{NAME}}`.
 
-Decision prompts: `## Context` (shared input), `## Question` (per item),
-`## Labels` with one `### LABEL` section per label (the first is the default).
-Report prompts: `## System` (system message), `## Entries` and `## Summary`
-(user messages for the two kinds of request).
+Prompts with labels: `## Context` (the rules, shared by all items), `## Question`
+(per item), `## Labels` with one `### LABEL` section per label (the first is the
+default).
+- Pre-filter (decision model): exactly these sections.
+- Decisions (reasoning model): also `## Answer`, what to write into the fields of
+  the answer.
+Report prompts (reasoning model): `## System` (system message) and `## Summary`
+(user message). Other sections are not sent.
 """
 
 from __future__ import annotations
@@ -24,11 +28,12 @@ class PromptError(Exception):
 
 
 @dataclass(frozen=True)
-class DecisionPrompt:
+class LabelPrompt:
     name: str
     context: str
     question: str
     labels: dict[str, str]
+    answer: str = ""  # decisions only: what to write into the fields of the answer
 
     @property
     def default(self) -> str:
@@ -60,23 +65,33 @@ def sections(text: str, level: int = 2) -> dict[str, str]:
     return result
 
 
-def decision_prompt(name: str) -> DecisionPrompt:
-    parts = sections(read_prompt(name))
-    missing = [title for title in ("Context", "Question", "Labels") if title not in parts]
-    if missing:
-        raise PromptError(f"prompt {name}.md has no section {', '.join(missing)}")
-    labels = {label: " ".join(body.split()) for label, body in sections(parts["Labels"], 3).items()}
-    if len(labels) < 2:
-        raise PromptError(f"prompt {name}.md needs at least two labels under ## Labels")
-    return DecisionPrompt(name, parts["Context"], parts["Question"], labels)
+def prefilter_prompt(name: str) -> LabelPrompt:
+    parts = _parts(name, ("Context", "Question", "Labels"))
+    return LabelPrompt(name, parts["Context"], parts["Question"], _labels(name, parts["Labels"]))
+
+
+def decision_prompt(name: str) -> LabelPrompt:
+    parts = _parts(name, ("Context", "Question", "Labels", "Answer"))
+    return LabelPrompt(name, parts["Context"], parts["Question"], _labels(name, parts["Labels"]), parts["Answer"])
 
 
 def report_prompt(name: str) -> dict[str, str]:
+    return _parts(name, ("System", "Summary"))
+
+
+def _parts(name: str, needed: tuple[str, ...]) -> dict[str, str]:
     parts = sections(read_prompt(name))
-    missing = [title for title in ("System", "Entries", "Summary") if title not in parts]
+    missing = [title for title in needed if title not in parts]
     if missing:
         raise PromptError(f"prompt {name}.md has no section {', '.join(missing)}")
     return parts
+
+
+def _labels(name: str, text: str) -> dict[str, str]:
+    labels = {label: " ".join(body.split()) for label, body in sections(text, 3).items()}
+    if len(labels) < 2:
+        raise PromptError(f"prompt {name}.md needs at least two labels under ## Labels")
+    return labels
 
 
 def render(template: str, **values: str) -> str:

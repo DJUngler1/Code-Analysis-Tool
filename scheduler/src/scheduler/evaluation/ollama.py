@@ -3,11 +3,15 @@
 - decide(): the decision endpoint POST /v1/systemone (System One models such as
   pplx-decider-flash). A shared `state` and up to 64 named questions; each
   `choice` question gets the most likely option, the probability of each
-  option and a confidence. No free text, no generation options.
+  option and a confidence. No free text, no generation options. Used by the
+  pre-filter.
 - chat(): POST /api/chat with `format` (a JSON schema the answer must follow)
   and `think` (reasoning models such as qwen3.8): true, false or a level.
 Time limit, repetitions and keep_alive can be given per request, so each
-model uses its own settings ([llm.decision], [llm.report]).
+model uses its own settings ([llm.prefilter], [llm.reasoning]).
+- reuse: with --resume, a function that knows the answers of an earlier
+  evaluation (resume.py). It is asked before every request; an answer it has
+  is returned without sending anything to Ollama.
 - installed(), loaded(), unload(): /api/tags, /api/ps and unloading a model,
   so the decision model and the reasoning model are never loaded together.
 
@@ -52,9 +56,11 @@ class Exchange:
     duration_seconds: float
     error: str | None = None
     attempts: int = 1
+    reused: bool = False  # answered by an earlier evaluation's log (--resume), nothing was sent
 
 
 Post = Callable[[str, dict, float], dict]
+Reuse = Callable[[str, dict], Exchange | None]
 
 
 class OllamaClient:
@@ -69,6 +75,7 @@ class OllamaClient:
         self._pause = pause
         self.max_failures = max_failures
         self._failures_in_a_row = 0
+        self.reuse: Reuse | None = None  # endpoint and request -> the earlier exchange, or None
 
     # --- requests ---
 
@@ -88,6 +95,10 @@ class OllamaClient:
                               self.timeout if timeout is None else timeout)
 
     def _exchange(self, endpoint: str, body: dict, retries: int, timeout: float) -> Exchange:
+        if self.reuse is not None:
+            earlier = self.reuse(endpoint, body)
+            if earlier is not None:
+                return earlier
         started = time.monotonic()
         error = None
         rejected = False
@@ -178,3 +189,30 @@ def model_key(name: str) -> str:
 def _reason(exc: Exception) -> str:
     reason = getattr(exc, "reason", None) or exc
     return str(reason) or type(exc).__name__
+
+
+def answer_json(exchange: Exchange) -> dict | None:
+    """The JSON object a chat answered with, or None."""
+    return parse_json(str(((exchange.response or {}).get("message") or {}).get("content") or ""))
+
+
+def parse_json(content: str) -> dict | None:
+    try:
+        data = json.loads(content)
+    except ValueError:
+        start, end = content.find("{"), content.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            data = json.loads(content[start: end + 1])
+        except ValueError:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def clean_text(value: object) -> str | None:
+    """A text field of an answer; None if it is empty or only says so."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return None if value.lower() in ("", "null", "none", "n/a", "-") else value

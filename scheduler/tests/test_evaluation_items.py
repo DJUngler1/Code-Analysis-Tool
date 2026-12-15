@@ -6,7 +6,7 @@ from evaluation_data import add_quality_findings, make_run
 from scheduler.evaluation.config import ConfigError, InputConfig, LlmConfig, load_config
 from scheduler.evaluation.items import (SourceReader, code_quality_items, failure_cause, is_security, path_scope,
                                         project_of, security_items, test_items)
-from scheduler.evaluation.prompts import decision_prompt, render, report_prompt
+from scheduler.evaluation.prompts import decision_prompt, prefilter_prompt, render, report_prompt
 
 from conftest import REPOSITORY
 
@@ -19,7 +19,7 @@ def write_config(tmp_path, text):
 
 def test_repository_config_is_valid():
     config = load_config(REPOSITORY / "code-analysis.toml")
-    assert config.decision.max_questions <= 64
+    assert config.prefilter.max_questions <= 64 and 0.5 < config.prefilter.min_probability <= 1
     assert set(config.areas) <= {"security", "code_quality", "test_quality"}
 
 
@@ -32,73 +32,100 @@ def test_fine_grained_settings(tmp_path):
 [llm.input]
 code_chars = 200
 weak_line_rate = 0.8
-[llm.decision]
+[llm.prefilter]
+enabled = false
+min_probability = 1
 timeout_seconds = 60
 keep_alive = 120
-[llm.report]
+[llm.reasoning]
 think = "medium"
 min_p = 0.05
 retries = 1
-[llm.report.security]
+[llm.reasoning.security]
 think = "high"
 num_predict = 8192
-[llm.report.code_quality]
+[llm.reasoning.code_quality]
 """))
     assert config.input.code_chars == 200 and config.input.weak_line_rate == 0.8
     assert config.input.message_chars == 300  # not set: the default
-    assert (config.decision.timeout_seconds, config.decision.keep_alive) == (60, "120")
-    assert config.report.think == "medium" and config.report.options()["min_p"] == 0.05
-    assert "min_p" not in LlmConfig().report.options()  # not set: not sent, the model's default applies
-    assert config.report_overrides == {"security": {"think": "high", "num_predict": 8192}}  # empty tables: nothing
-    security = config.report_for("security")
+    assert (config.prefilter.timeout_seconds, config.prefilter.keep_alive) == (60, "120")
+    assert (config.prefilter.enabled, config.prefilter.min_probability) == (False, 1.0)
+    assert config.reasoning.think == "medium" and config.reasoning.options()["min_p"] == 0.05
+    assert "min_p" not in LlmConfig().reasoning.options()  # not set: not sent, the model's default applies
+    assert config.reasoning_overrides == {"security": {"think": "high", "num_predict": 8192}}  # empty tables: nothing
+    security = config.reasoning_for("security")
     assert (security.think, security.num_predict, security.min_p, security.retries) == ("high", 8192, 0.05, 1)
-    assert config.report_for("code_quality") == config.report
-    assert load_config(write_config(tmp_path, "[llm.report]\nthink = false\n")).report.think is False
+    assert config.reasoning_for("code_quality") == config.reasoning
+    assert load_config(write_config(tmp_path, "[llm.reasoning]\nthink = false\n")).reasoning.think is False
+
+
+def test_the_pre_filters_model_is_only_needed_when_it_runs(tmp_path):
+    both = LlmConfig()
+    assert both.models() == {"prefilter": both.prefilter.model, "reasoning": both.reasoning.model}
+    for text in ("[llm.prefilter]\nenabled = false\n", '[llm]\nareas = ["code_quality"]\n'):  # only security uses it
+        assert list(load_config(write_config(tmp_path, text)).models()) == ["reasoning"]
 
 
 @pytest.mark.parametrize("text, message", [
     ('[llm]\nareas = ["security", "style"]\n', "llm.areas"),
-    ("[llm.decision]\nmax_questions = 65\n", "at most 64"),
-    ("[llm.decision]\nreview_confidence = 1.5\n", "review_confidence"),
-    ('[llm.report]\nthink = 2\n', 'true, false or a level'),
-    ('[llm.report]\nthink = " "\n', 'true, false or a level'),
-    ("[llm.report]\nnum_ctx = 512\n", "num_ctx"),
-    ("[llm.report]\nnum_ctx = 4096\nnum_predict = 4096\n", "smaller than num_ctx"),
-    ("[llm.report]\nmin_p = 1.5\n", "min_p"),
-    ('[llm.decision]\nkeep_alive = true\n', "keep_alive"),
+    ("[llm.prefilter]\nmax_questions = 65\n", "at most 64"),
+    ("[llm.prefilter]\nmin_probability = 1.5\n", "llm.prefilter.min_probability"),
+    ("[llm.prefilter]\nmin_probability = 0.5\n", "must be above 0.5"),
+    ('[llm.prefilter]\nenabled = "yes"\n', "llm.prefilter.enabled must be true or false"),
+    ('[llm.reasoning]\nthink = 2\n', 'true, false or a level'),
+    ('[llm.reasoning]\nthink = " "\n', 'true, false or a level'),
+    ("[llm.reasoning]\nnum_ctx = 512\n", "num_ctx"),
+    ("[llm.reasoning]\nnum_ctx = 4096\nnum_predict = 4096\n", "smaller than num_ctx"),
+    ("[llm.reasoning]\nmin_p = 1.5\n", "min_p"),
+    ('[llm.prefilter]\nkeep_alive = true\n', "keep_alive"),
     ("[llm]\ntimeout_seconds = 60\n", "set per model now"),
-    ("[llm.decision]\nmax_question = 4\n", "llm.decision.max_question is not a setting"),
+    ("[llm.prefilter]\nmax_question = 4\n", "llm.prefilter.max_question is not a setting"),
     ("[llm.input]\ncode_chars = 0\n", "llm.input.code_chars"),
     ("[llm.input]\ngroup_samples = 2\ngroup_samples_with_code = 3\n", "at most group_samples"),
     ("[llm.input]\nweak_line_rate = 2\n", "weak_line_rate"),
-    ("[llm.report.securty]\nthink = true\n", "not an area"),
-    ('[llm.report.security]\nmodel = "x"\n', "all areas use the reasoning model"),
-    ("[llm.report.security]\ntemprature = 0.2\n", "llm.report.security.temprature is not a setting"),
+    ("[llm.reasoning.securty]\nthink = true\n", "not an area"),
+    ('[llm.reasoning.security]\nmodel = "x"\n', "all areas use the reasoning model"),
+    ("[llm.reasoning.security]\ntemprature = 0.2\n", "llm.reasoning.security.temprature is not a setting"),
+    ("[llm.reasoning]\nfindings_per_request = 0\n", "llm.reasoning.findings_per_request"),
+    # The tables of earlier versions: the error names what replaced them.
+    ('[llm.decision]\nmodel = "x"\n', r"\[llm.decision\] is \[llm.prefilter\] now"),
+    ("[llm.report.security]\nthink = true\n", r"\[llm.report\] is \[llm.reasoning\] now"),
+    ("[llm.recheck]\nenabled = true\n", r"\[llm.recheck\] is gone"),
 ])
 def test_invalid_values_name_the_key(tmp_path, text, message):
     with pytest.raises(ConfigError, match=message):
         load_config(write_config(tmp_path, text))
 
 
-@pytest.mark.parametrize("name", ["security_decision", "lint_decision", "test_failure_decision",
+def test_the_prefilter_prompt_judges_by_the_threat_model():
+    prompt = prefilter_prompt("security_prefilter")
+    assert "{{THREAT_MODEL}}" in prompt.context and "{{ITEM}}" in prompt.question
+    assert list(prompt.labels) == ["RELEVANT", "NOISE"] and prompt.default == "RELEVANT"
+    assert len(prompt.context) < 1000  # the decision model reads it once per question
+
+
+@pytest.mark.parametrize("name", ["security_decision", "quality_decision", "test_failure_decision",
                                   "test_file_decision", "test_mutant_decision"])
 def test_decision_prompts_parse(name):
     prompt = decision_prompt(name)
     assert "{{RUN_CONTEXT}}" in prompt.context and "{{ITEM}}" in prompt.question
     assert prompt.default in ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
-    assert "DUPLICATE" not in prompt.labels
+    assert "DUPLICATE" not in prompt.labels and not any("## " in text for text in prompt.labels.values())
+    for expected in ("{{REPORT_LANGUAGE}}", "`reason`", "`label`", "`title`", "`recommendation`", "`review_hint`"):
+        assert expected in prompt.answer, expected
     # Only security gets the threat model.
     assert ("{{THREAT_MODEL}}" in prompt.context) == (name == "security_decision")
 
 
-@pytest.mark.parametrize("name", ["security_report", "lint_report", "test_report"])
+@pytest.mark.parametrize("name", ["security_report", "quality_report", "test_report"])
 def test_report_prompts_parse_and_render(name):
     parts = report_prompt(name)
     assert "{{REPORT_LANGUAGE}}" in parts["System"]
     assert ("{{THREAT_MODEL}}" in parts["System"]) == (name == "security_report")
     assert render(parts["System"], REPORT_LANGUAGE="German", THREAT_MODEL="TM").count("German") >= 1
-    assert render(parts["Entries"], ENTRIES="[]")
-    assert render(parts["Summary"], FACTS="{}")
+    # Only code quality gets its groups separately from the facts.
+    assert ("{{ENTRIES}}" in parts["Summary"]) == (name == "quality_report")
+    assert render(parts["Summary"], FACTS="{}", ENTRIES="[]")
 
 
 def test_project_and_scopes(tmp_path):
@@ -218,12 +245,13 @@ def test_failure_cause_ignores_numbers_paths_and_quotes():
 
 def test_top_k_and_min_p_are_only_sent_when_set(tmp_path):
     config = tmp_path / "code-analysis.toml"
-    config.write_text("[llm.report]\ntemperature = 1.0\ntop_p = 1.0\n")
-    options = load_config(config).report.options()
+    config.write_text("[llm.reasoning]\ntemperature = 1.0\ntop_p = 1.0\n")
+    options = load_config(config).reasoning.options()
     assert "top_k" not in options and "min_p" not in options and options["top_p"] == 1.0
-    config.write_text("[llm.report]\ntop_k = 20\n[llm.report.security]\nmin_p = 0.05\n")
+    config.write_text("[llm.reasoning]\ntop_k = 20\n[llm.reasoning.security]\nmin_p = 0.05\n")
     loaded = load_config(config)
-    assert loaded.report.options()["top_k"] == 20 and loaded.report_for("security").options()["min_p"] == 0.05
+    assert loaded.reasoning.options()["top_k"] == 20
+    assert loaded.reasoning_for("security").options()["min_p"] == 0.05
 
 
 # --- [llm.input] strip_comments ---

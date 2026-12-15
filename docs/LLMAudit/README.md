@@ -9,14 +9,21 @@ This document defines step 6 of the workflow, "LLM evaluation" and "Final audit"
 | Test quality | Step 5 (tests, coverage, mutation testing) | Do the tests work, and what do they miss? |
 
 Two local models run through [Ollama](https://ollama.com) on the host:
-- a **decision model** labels every item (`pplx-decider-flash:latest` by default);
-- a **reasoning model** writes the texts of the reports (`qwen3.8:latest` by default).
+- a **reasoning model** decides every finding, gives its reasons, and summarizes each area (`qwen3.8:latest` by default);
+- a **decision model** is an optional pre-filter before it: it drops security findings that are noise according to the threat model, if it is very sure (`pplx-decider-flash:latest` by default).
 
-Everything that can be computed is done by the tool itself, not by a model: ids, duplicates, groups, counts, sorting, statistics, the example diff and the final audit. The models only label and write.
+Everything that can be computed is done by the tool itself, not by a model: ids, duplicates, groups, counts, sorting, statistics, the example diff, the reports and the final audit.
+
+```
+items (tool) → pre-filter (decision model, security only) → decisions (reasoning model)
+             → reports (tool) with a summary per area (reasoning model) → audit (tool)
+```
+
+Until 14.12.2026 the decision model made the decisions, and the reasoning model re-checked uncertain ones and wrote the texts. On the OWASP Benchmark the decision models discarded too many real vulnerabilities: 110 test cases with pplx-decider-flash, 162 with clef-flash:9b.
 
 ## Configuration
 
-Five kinds of table in [`code-analysis.toml`](../../code-analysis.toml), read at every run. Each key has a comment there. A missing key takes the default below; an unknown key, or an area name that does not exist, is an error (exit code 9), so a typo is not ignored.
+The tables below are read from [`code-analysis.toml`](../../code-analysis.toml) at every run. Each key has a comment there. A missing key takes the default below; an unknown key, or an area name that does not exist, is an error (exit code 9), so a typo is not ignored. The earlier tables `[llm.decision]`, `[llm.report]` and `[llm.recheck]` are errors that name their replacement.
 
 **`[llm]`**
 
@@ -36,9 +43,9 @@ Five kinds of table in [`code-analysis.toml`](../../code-analysis.toml), read at
 | `strip_comments` | `false` | Leave comments out of the code the models see (`//` and `/* */`, or `#` for Python; strings and line numbers stay). For benchmarks whose comments tell which code is safe; keep `false` for real projects, where comments are context |
 | `security_excerpt` | `"lines"` | Code of a security finding: `"lines"` (`code_context_lines` around it) or `"calls"` (its function and the functions called there, also in other files; see [Preparing the items](#1-preparing-the-items)) |
 | `call_depth` | 2 | With `"calls"`: levels of called functions (1 = only those called by the finding's function; at most 5) |
-| `group_samples` | 5 | Sample locations per group of findings (code quality and security groups) |
+| `group_samples` | 5 | Sample locations per group of findings (code quality) |
 | `group_samples_with_code` | 3 | How many of these samples include a code excerpt (at most `group_samples`) |
-| `group_messages` | 3 | Different messages shown per group |
+| `group_messages` | 3 | Different messages shown per group (code quality; also in the security groups of the report) |
 | `security_single_severity` | `"high"` | `REAL` security findings of this severity or higher get an entry of their own (`"high"`: also `error` and `critical`); the other findings are grouped by rule (or package) and label. One of `critical`, `high`, `error`, `medium`, `warning`, `low`, `note`, `info` |
 | `failed_tests_per_group` | 5 | Test names shown per group of failed tests |
 | `failure_message_chars` | 600 | Characters of the failure message of a group of failed tests |
@@ -47,21 +54,22 @@ Five kinds of table in [`code-analysis.toml`](../../code-analysis.toml), read at
 | `diff_example_lines` | 10 | Lines of the formatter example diff in the report |
 | `patch_sample_kib` | 32 | KiB of `changes.patch` the reasoning model reads to name the kinds of formatter change |
 
-**`[llm.decision]`**: the decision model.
+**`[llm.prefilter]`**: the decision model as a pre-filter ([Pre-filter](#2-pre-filter)).
 
 | Key | Default | Meaning |
 |---|---|---|
+| `enabled` | `true` | `false`: the reasoning model decides every finding; the model below does not have to be installed |
 | `model` | `pplx-decider-flash:latest` | The decision model |
+| `min_probability` | 0.8 | A finding is dropped if the model gives `NOISE` at least this probability (above 0.5, at most 1) |
 | `timeout_seconds` | 300 | Time limit per request, including loading the model |
 | `retries` | 2 | Repetitions of a failed request with one item; a request with several items is split in half instead |
 | `keep_alive` | `10m` | How long Ollama keeps the model loaded between requests |
-| `max_questions` | 8 | Items per request (the endpoint allows 64) |
+| `max_questions` | 8 | Findings per request (the endpoint allows 64) |
 | `max_input_kib` | 20 | Text per request: the shared input once per question, plus the questions |
-| `review_confidence` | 0.6 | Decisions with a lower confidence are flagged for review |
 
 The endpoint has no generation options ("generation controls are not supported").
 
-**`[llm.report]`**: the reasoning model.
+**`[llm.reasoning]`**: the reasoning model.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -73,32 +81,30 @@ The endpoint has no generation options ("generation controls are not supported")
 | `temperature`, `top_p`, `seed` | 0.6, 0.95, 42 | Generation options; set them to what the model's publisher recommends (e.g. 1.0 and 1.0 for gpt-oss) |
 | `top_k`, `min_p` | not set | Only the k most likely tokens / tokens above this probability relative to the most likely one; not set: not sent, Ollama's or the model's default applies (useful when the publisher recommends no value) |
 | `num_ctx`, `num_predict` | 16384, 6144 | Context window and the maximum number of tokens to generate (`num_predict` must be smaller) |
-| `entries_per_request` | 10 | Report entries written per request |
-| `chars_per_token` | 2.5 | Estimate the tool uses to fit entries into `num_ctx − num_predict`; lower is safer |
+| `findings_per_request` | 1 | Findings (or groups) decided per request, fewer if they do not fit the context window. With 1 the model concentrates on one finding; more is faster |
+| `chars_per_token` | 2.5 | Estimate the tool uses to fit findings into `num_ctx − num_predict`; lower is safer |
 
-**`[llm.report.security]`, `[llm.report.code_quality]`, `[llm.report.test_quality]`** (optional): the reasoning model's settings for one area. Every key of `[llm.report]` except `model` is possible; keys that are not set come from `[llm.report]`. Example: `think = "high"` for security and `think = "low"` for code quality. The audit lists these settings under "Method and limits".
+**`[llm.reasoning.security]`, `[llm.reasoning.code_quality]`, `[llm.reasoning.test_quality]`** (optional): the reasoning model's settings for one area. Every key of `[llm.reasoning]` except `model` is possible; keys that are not set come from `[llm.reasoning]`. Example: `findings_per_request = 5` for code quality. The audit lists these settings under "Method and limits".
 
 **`[llm.threat_model]`**: the project's threat model (see [Threat model](#threat-model); what belongs in it and how to write it: [README](../../README.md#threat-model-before-step-2)). A threat model committed to the project is always used as it is; `create` and `docs_kib` only apply when a project has no confirmed one yet.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `create` | `"manual"` | `"manual"`: the tool writes a template with a hint per section, the user writes the threat model and confirms it (no model). `"generate"`: three questions in the terminal, the reasoning model of `[llm.report]` drafts the threat model from them and the documentation (not the code), the user corrects and confirms it. Not the default since its draft for the OWASP Benchmark named sinks as untrusted inputs and folders that are not shipped as shipped |
+| `create` | `"manual"` | `"manual"`: the tool writes a template with a hint per section, the user writes the threat model and confirms it (no model). `"generate"`: three questions in the terminal, the reasoning model (`[llm.reasoning]`) drafts the threat model from them and the documentation (not the code), the user corrects and confirms it. Not the default since its draft for the OWASP Benchmark named sinks as untrusted inputs and folders that are not shipped as shipped |
 | `docs_kib` | 24 | KiB of `README*`, `SECURITY*` and `docs/` the reasoning model reads for the draft; less if `num_ctx − num_predict` is smaller |
-| `context_chars` | 2500 | Characters of the confirmed threat model the security decisions and reports see; longer texts are cut. The decision model reads it once per question, so a long threat model makes the requests smaller and more numerous |
+| `context_chars` | 2500 | Characters of the confirmed threat model the models see; longer texts are cut. Every security request repeats it |
 
-Both models must be installed in Ollama (`ollama pull <model>`). The tool checks this at the start and names missing models.
+The models must be installed in Ollama (`ollama pull <model>`), the decision model only if the pre-filter is on. The tool checks this at the start and names missing models.
 
 ## Threat model
 
 Before step 2 (and before step 6 with `--evaluate`), the tool needs a confirmed threat model of the project, in eight sections: software and use, untrusted inputs (the trust boundaries), data that is not attacker-controlled, security-relevant operations (the sinks, and what cryptography, hashes, random numbers, cookies and the session are used for), security controls, shipped, not shipped, and assumptions to check. It is written by the user (committed to the project as `.code-analysis/threat-model.md`, put into `<OUTPUT_DIR>/<project>/`, or from the tool's template, `create = "manual"`, the default) or drafted by the reasoning model from three questions and the project's documentation (`create = "generate"`) and then corrected and confirmed by the user. What belongs in each section, how to write it and the flow are described in the [README](../../README.md#threat-model-before-step-2); the code is in `scheduler/src/scheduler/threat_model.py`, the prompt of the draft in `threat_model.md`.
 
-In step 6 only the security area uses it: `{{THREAT_MODEL}}` in `security_decision.md` (`## Context`, with rule 6) and in `security_report.md` (`## System`). It comes from the run folder (`threat-model.md`), without HTML comments and shortened to `context_chars`. Without a threat model the prompts get "No threat model was provided for this run.", and the notes of the area and the audit say so. Because the threat model is part of the shared input of the security decisions, `--resume` labels the security area again when it changed; the other areas are reused.
-
-The rule and the paragraph that use the threat model in the two security prompts, and the prompt `threat_model.md`, are drafts (marked in their introductions) that the user still has to check.
+In step 6 only the security area uses it: `{{THREAT_MODEL}}` in `security_prefilter.md`, `security_decision.md` (both `## Context`) and `security_report.md` (`## System`). It comes from the run folder (`threat-model.md`), without HTML comments and shortened to `context_chars`. Without a threat model the pre-filter is skipped, the other prompts get "No threat model was provided for this run.", and the notes of the area and the audit say so.
 
 ## 1. Preparing the items
 
-The tool reads the results of steps 2 to 5 from the run folder and builds the items the decision model labels:
+The tool reads the results of steps 2 to 5 from the run folder and builds the items the models decide:
 
 | Area | Item | Id | Built from |
 |---|---|---|---|
@@ -151,9 +157,31 @@ Measured on the OWASP Benchmark for Java (2,513 security findings in test cases,
 | `"lines"`, 60 lines, `code_chars = 5000` | 3,087 / 4,954 | 69 % |
 | `"calls"`, `call_depth = 2`, `code_chars = 3000` | 1,691 / 3,000 | 97 % |
 
-## 2. Decisions
+## 2. Pre-filter
 
-The decision model is called through Ollama's decision endpoint `POST /v1/systemone`. Each request has a shared input (the rules of the area and short facts about the run) and one `choice` question per item, with the labels as options. The model returns the most likely label, the probability of each label and a confidence.
+Optional (`[llm.prefilter]`, `prefilter.py`), security only, because only this area has a threat model. The decision model answers one question per finding: can it matter under the threat model? Whether the finding is right or exploitable is not asked; the model therefore gets the finding without its code.
+
+- **Call:** Ollama's decision endpoint `POST /v1/systemone`, with a shared input (`## Context`) and one `choice` question per finding with the labels `RELEVANT` and `NOISE`. It returns the probability of each label, no text. A request holds at most `max_questions` findings and `max_input_kib` of text: Ollama scores every question with its own copy of the shared input, so the memory a request needs grows with the number of questions.
+- **Dropped** is a finding only if the probability of `NOISE` is at least `min_probability`. Everything else goes to the reasoning model, also findings without a valid answer.
+- **Traceable:** a dropped finding keeps its record in `decisions.json` (`"label": "NOISE", "decided_by": "prefilter"`) and is listed in the audit. All findings keep the verdict (`prefilter`), so another threshold can be judged without a new run; `--resume` applies it without asking the decision model again.
+- **Skipped** without a threat model; the console and the audit say so.
+
+**Why 0.8:** measured on the OWASP Benchmark for Java, in the requests of seven evaluations with three decision models (the one with clef:27b was not finished: 2,574 of 2,786 findings). 1,626 findings belong to real vulnerabilities, and 534 should be `NOISE` (files that are not shipped, rules without security relevance).
+
+| Dropped from a probability of | Real vulnerabilities lost, worst evaluation |
+|---|---|
+| 0.6 | 188 |
+| 0.7 | 25 |
+| 0.8 | 0 |
+| 0.9 | 0, but at most 79 findings dropped |
+
+At 0.8, pplx-decider-flash dropped 96 to 298 of the 534 findings (depending on the prompt and the excerpt), clef-flash:9b 377, and clef:27b 87 (of the 432 it had seen). These are the probabilities of the earlier prompt with three labels on one project, so measure again with the current prompt.
+
+Whether the pre-filter saves time depends on its model: clef:27b took 9.6 seconds per finding and would have dropped 3 % of them.
+
+## 3. Decisions
+
+The reasoning model is called through `POST /api/chat` with a JSON schema for the answer (`format`), `think` and the generation options of `[llm.reasoning]`, or of the area's own table (`decide.py`).
 
 | Area | Labels (the first is the default) |
 |---|---|
@@ -163,45 +191,58 @@ The decision model is called through Ollama's decision endpoint `POST /v1/system
 | Weakly tested files | `CRITICAL` (security, data integrity, money, core logic, public API, parsing, …), `NON_CRITICAL` |
 | Surviving mutants | `TEST_GAP`, `LOW_VALUE` (logging, `toString`, defensive code, …), `POSSIBLY_EQUIVALENT` |
 
-- **Batches:** a request holds at most `max_questions` items and `max_input_kib` of text. Ollama scores every question with its own copy of the shared input, so the memory a request needs grows with the number of questions.
-- **Failures:** a failed request with several items is split in half and sent again. An item without a valid answer gets the default label and is flagged for review.
-- **Review:** every decision with a confidence below `review_confidence` is flagged and listed in the audit.
+- **Request:** the system message is the prompt's `## Context`, the labels with their descriptions and `## Answer`; the user message is `## Question`, once per finding. At most `findings_per_request` findings of the same prompt that fit the context window.
+- **Answer** per finding, in this order, so the model gives its reasons before it decides:
 
-## 3. Reports
+  | Field | Content |
+  |---|---|
+  | `reason` | Why this label |
+  | `label` | One of the labels |
+  | `title` | Title of the entry in the report |
+  | `recommendation` | Only for labels that call for action: `REAL`, `PROJECT`, `CRITICAL`, `TEST_GAP` |
+  | `review_hint` | Only if a person should check the decision |
 
-For each area, the tool builds the report and the reasoning model writes its texts. The model is called through `POST /api/chat` with a JSON schema for the answer (`format`), `think` and the generation options of `[llm.report]`, or of the area's own table.
+- **Not valid** (no JSON, a finding missing, no valid label, no reason, title or recommendation): the request is split in half and asked again; a single finding is asked again with another seed, `retries` times. After that, a valid label with a reason counts without the missing text; otherwise the finding gets the default label (`decided_by: "default"`). Either way the area is `partial`.
+- **To review** are decisions with a `review_hint` and those with the default label. A reasoning model gives no probabilities, so there is no confidence any more.
+- `decisions.json` is also written when the evaluation stops in the middle.
 
-**Built by the tool:**
-- **Security:** `REAL` findings of at least `security_single_severity` (default: `high`, `error`, `critical`) get one entry each (`E-001`), with all merged ids in `source_ids`, tools, rule ids, CWE/CVE/other identifiers, location or package with the fixed versions, severity as the tools report it, label and confidence. All other findings are grouped: static findings by tool, rule and label, dependency findings by package and label; a group of one is an entry like a single finding. A group has `count`, `files`, `severities`, `scopes`, every location (`locations`), and every finding with its own decision (`findings`); the reasoning model sees the group with `group_samples` samples (`group_samples_with_code` with code) and writes one text for the whole group. Sorted: `REAL` first (by severity, then size), then `FALSE_POSITIVE`, then `NOISE`. Statistics per finding: findings per label, `REAL` per severity, low-confidence decisions; and the number of entries and groups. Every input id is in exactly one entry. Without the groups, the reasoning model wrote one text per finding: for libgdx (2527 security findings, 1791 of them `NOISE`) that took about 70 seconds per text with qwen3.8 27B; with the groups there are 160 entries.
-- **Security**, in addition: the number of findings of step 3 that are in the code quality report.
+```json
+{"id": "S-0042", "label": "FALSE_POSITIVE", "title": "…", "reason": "…", "recommendation": null, "review_hint": null,
+ "review": false, "decided_by": "model",
+ "prefilter": {"label": "RELEVANT", "probabilities": {"RELEVANT": 0.94, "NOISE": 0.06}, "confidence": 0.94, "dropped": false}}
+```
+
+**Duration:** every finding is a request with its own reasoning. With gpt-oss:20b on a Mac (17 to 19 tokens per second, measured in earlier runs), 30 to 60 seconds per finding are to be expected (estimated, not measured yet): about one to two days for the 2,786 security findings of the OWASP Benchmark. If it stops, go on with `--resume`.
+
+## 4. Reports
+
+For each area the tool builds the report from the decisions (`report.py`); the texts of the entries are those of the decisions.
+
+- **Security:** `REAL` findings of at least `security_single_severity` (default: `high`, `error`, `critical`) get one entry each (`E-001`), with all merged ids in `source_ids`, tools, rule ids, CWE/CVE/other identifiers, location or package with the fixed versions, severity as the tools report it and the decision. All other findings are grouped: static findings by tool, rule and label, dependency findings by package and label; a group of one is an entry like a single finding. A group has `count`, `files`, `severities`, `scopes` and every location (`locations`), and shows the texts of its most severe finding (`texts_from`); every finding keeps its own decision and reason (`findings`). Sorted: `REAL` first (by severity, then size), then `FALSE_POSITIVE`, then `NOISE`. The findings the pre-filter dropped are listed apart (`prefiltered`, by rule or package). Every input id is in exactly one place. Also: the number of findings of step 3 that are in the code quality report.
 - **Code quality:** one group per lint or static analysis group (`G-001`) with tool, rule, the tool's category (static analysis only), count, files, severity, every location (file and lines; the models only see the samples), sample locations and messages; the findings of step 2 and of step 3 counted separately; formatter changes from `changes.patch` (tools that changed files, files, added and removed lines, the first hunk as an example, at most 10 lines copied verbatim); excluded files grouped by reason.
 - **Test quality:** one entry per item (`E-001`): failed tests, weakly tested files, surviving mutants; the test runs, coverage and mutation results of step 5.
 
-**Written by the reasoning model:**
-- per entry: a `title`; for the labels that call for action (`REAL`, `PROJECT`, `CRITICAL`, `TEST_GAP`) a `description` and a `recommendation`, for the others a short `reason`; a `review_hint` when it doubts a decision (it never changes a label). In batches of `entries_per_request` that fit the context window.
-- per area: `summary_text` and `run_notes`; code quality also the kinds of formatter change and notes on unusual exclusions; test quality also assessments of the test runs, the coverage and the mutation testing.
+**Summary:** one request per area to the reasoning model, with the statistics and the entries with their titles and (shortened) reasons; the longest lists are cut if they do not fit the context window. The complete answers of the decisions (recommendation, review hint, full reason) are in the report and the audit, not in this request. For code quality the groups come separately (`{{ENTRIES}}`), with the same title and shortened reason. If they do not fit, every group keeps at least its title, and the most important ones (`REAL`, highest severity, most findings) keep their reason longest; only if not even the titles fit are the least important ones left out (`groups_left_out` in the facts). It writes `summary_text` and `run_notes`; code quality also the kinds of formatter change and notes on unusual exclusions; test quality also assessments of the test runs, the coverage and the mutation testing. An answer that is not valid is asked again with another seed, `retries` times; then the summary stays empty and the area is `partial`.
 
-**Checks:** every answer must be valid JSON, contain every requested entry once and the texts its label needs. An answer that is not valid is split in half and asked again; a single entry is asked again with another seed, `retries` times. Texts that are still missing stay empty and are counted (`texts_missing`).
-
-## 4. Audit
+## 5. Audit
 
 The tool writes the final audit into the run folder, from the reports alone (no model):
 
 - **`audit.md`:**
   1. Overview: project, commit, date, languages, models, the status of steps 2 to 6.
-  2. Key figures: `REAL` security findings by severity, `REAL` lint groups, test results, coverage, mutation score, decisions to review.
-  3. Security: summary, the `REAL` entries with their number of findings, location and recommendation, the filtered ones with their reason; every finding of a group in a collapsible list per group (files with their lines, or the advisories of a package with installed and fixed versions). In the review list, a group shows how many of its findings were decided with low confidence.
-  4. Code quality: summary, the `REAL` groups with where they are (the first location and how many more in the table, every file with its lines in a collapsible list per group), the filtered groups with their first location, the formatter changes with the example, the excluded files.
+  2. Key figures: `REAL` security findings by severity, findings the pre-filter dropped, `REAL` code quality groups, test results, coverage, mutation score, decisions to review.
+  3. Security: summary, the `REAL` entries with their number of findings, location, reason and recommendation, the filtered ones with their reason; every finding of a group in a collapsible list per group (files with their lines, or the advisories of a package with installed and fixed versions). The reason of a group belongs to one of its findings, whose location is named. Below, the findings the pre-filter dropped, with the probability.
+  4. Code quality: summary, the `REAL` groups with reason, recommendation and where they are (the first location and how many more in the table, every file with its lines in a collapsible list per group), the filtered groups with their first location, the formatter changes with the example, the excluded files.
   5. Test quality: summary, test runs, coverage, mutation testing, failed tests caused by the project, critical files with little coverage, test gaps.
-  6. Review list: decisions with low confidence and entries with a review hint.
-  7. Method and limits: the tools and versions of each area, the models with their settings, the threat model (source, confirmation, SHA-256, and its text in a collapsible block; or a note that there was none).
+  6. Review list: every decision with a review hint, and those without a valid answer (default label).
+  7. Method and limits: the tools and versions of each area, the models with their settings, whether the pre-filter ran and from which probability it dropped, how many answers came from an earlier evaluation (`--resume`), the threat model (source, confirmation, SHA-256, and its text in a collapsible block; or a note that there was none).
 - **`audit.json`:** the same content as data, with the complete reports.
 
-The texts of the reasoning model are used as written. Headings are German when `report_language` is German, English otherwise. The audit can be written again from the reports with `python -m scheduler.evaluation.audit <run folder>`.
+The texts of the reasoning model are used as written. Headings are German when `report_language` is German, English otherwise. The audit can be written again from the reports with `python -m scheduler.evaluation.audit <run folder>`; evaluations of earlier versions are refused, so their audit stays as it is.
 
 ## Models and memory
 
-- The two models are **never loaded at the same time**. Before the decisions, a loaded reasoning model is unloaded; after the decisions, the decision model is unloaded, and the reports are only written once it is gone; at the end, the reasoning model is unloaded.
+- The two models are **never loaded at the same time**. Before the pre-filter, a loaded reasoning model is unloaded; after it, the decision model is unloaded, and the decisions only start once it is gone; at the end, the reasoning model is unloaded.
 - After **3 failed requests in a row** (Ollama unreachable, or a server error such as a crashed model runner), step 6 stops instead of sending more requests. Requests Ollama rejects (4xx) do not count.
 
 ## Running
@@ -212,15 +253,20 @@ Step 6 runs after step 5 with every `bin/code-analysis` run. To run only step 6 
 bin/code-analysis --evaluate ~/code-analysis-results/<project>/<date_time>Z
 ```
 
-The folder must be below `OUTPUT_DIR`. An earlier `step6-llm-evaluation/` folder and audit are overwritten. Exit code 9 means step 6 is incomplete: `[llm]` invalid, Ollama unreachable or a model missing, or an area got no labels or not all texts.
+The folder must be below `OUTPUT_DIR`. An earlier `step6-llm-evaluation/` folder and audit are **replaced**; copy the run folder first to keep them. Exit code 9 means step 6 is incomplete: `[llm]` invalid, Ollama unreachable or a model missing, findings without a valid decision, or an area without its summary.
 
-To continue where an evaluation stopped, e.g. after the reasoning model failed, add `--resume`:
+To go on where an evaluation stopped, add `--resume`:
 
 ```sh
 bin/code-analysis --evaluate ~/code-analysis-results/<project>/<date_time>Z --resume
 ```
 
-The decisions of the earlier evaluation are reused and only the reports are written again, also with another reasoning model. An area's decisions are reused only if nothing that shaped them changed: the decision model (name and digest), `max_questions`, `max_input_kib` and `review_confidence` of `[llm.decision]`, the items, and the question each item was asked (decision prompts, the items' facts, `[llm.input]`; checked against the logged requests). Otherwise the console names the reason and the area is labeled again. The kept requests stay in `requests/`, the new ones are numbered after them; the reports and their requests of the earlier evaluation are replaced. `summary.json` (`decisions_reused_from`) and the audit's method section name the evaluation the decisions come from.
+One rule decides what is reused: a request that is exactly the same as a logged one (model with its digest, prompts, finding, options, schema) is answered from the log in `requests/`, every other request is asked. So:
+- a stopped evaluation goes on with the first finding without an answer;
+- after a change, only what it affects is asked again: the threat model only security, `think` only the reasoning model, another `min_probability` only the findings that are no longer dropped and the summary;
+- failed requests are asked again. An answer that was not valid is reused, because the same request with the same seed gives it again; a higher `retries` asks with further seeds.
+
+New requests are numbered after the kept ones; when an area is finished, the logs it no longer needs are removed. `reused_requests` in `summary.json` and the audit's method section say how many answers came from the log; durations and tokens include them. Evaluations of earlier versions of the tool cannot be continued (exit code 1, nothing is changed).
 
 ## Results
 
@@ -228,26 +274,51 @@ The decisions of the earlier evaluation are reused and only the reports are writ
 |---|---|
 | `audit.md`, `audit.json` | The final audit |
 | `threat-model.md`, `threat-model.json` | The threat model the run used (written before step 2; `--evaluate` writes the project's current one): text, source (project or results folder), confirmation time, SHA-256 |
-| `step6-llm-evaluation/summary.json` | Models (name, digest), the threat model (source, confirmation, SHA-256, characters, shortened or not), the settings of `[llm]`, per area: status (`ok`, `partial`, `failed`, `skipped`), items, duplicates, requests, durations, tokens, labels, low-confidence decisions, notes |
+| `step6-llm-evaluation/summary.json` | Models (name, digest), the threat model (source, confirmation, SHA-256, characters, shortened or not), the settings of `[llm]`, per area: status (`ok`, `partial`, `failed`, `skipped`), items, duplicates, and for the pre-filter (security), the decisions and the report: requests, durations, tokens, labels, decisions to review; notes |
 | `step6-llm-evaluation/<area>/items.json` | The prepared items: ids, facts, duplicates, code context; for code quality groups every location |
-| `step6-llm-evaluation/<area>/decisions.json` | Per item: label, probabilities, confidence, review flag, who decided (model, default, tool); duplicates with `duplicate_of` |
-| `step6-llm-evaluation/<area>/decisions_info.json` | The evaluation that made the decisions: start, decision model (name, digest), settings, statistics, the `[llm.input]` settings and (security) the threat model's source and SHA-256; used by `--resume`, and the record of a run stopped after the decisions |
-| `step6-llm-evaluation/<area>/report.json` | The area's report: structure by the tool, texts by the reasoning model |
-| `step6-llm-evaluation/<area>/requests/` | Every request and answer (`NNN-decision.json`, `NNN-report.json`), including the reasoning of the reasoning model |
+| `step6-llm-evaluation/<area>/decisions.json` | Per item: label, title, reason, recommendation, review hint and flag, who decided (`decided_by`: model, default, tool, prefilter); with the pre-filter its verdict (`prefilter`); duplicates with `duplicate_of` |
+| `step6-llm-evaluation/<area>/decisions_info.json` | The evaluation that made the decisions: start, reasoning model (name, digest), settings, statistics, the pre-filter with its model and settings, the `[llm.input]` settings and (security) the threat model's source and SHA-256 |
+| `step6-llm-evaluation/<area>/report.json` | The area's report: structure by the tool, texts from the decisions, summary by the reasoning model |
+| `step6-llm-evaluation/<area>/requests/` | Every request and answer (`NNN-prefilter.json`, `NNN-decision.json`, `NNN-report.json`) with the digest of the model, including the reasoning of the reasoning model; used by `--resume` |
 
 ## Prompts
 
 The prompts are Markdown files in [`scheduler/src/scheduler/evaluation/prompts/`](../../scheduler/src/scheduler/evaluation/prompts/), part of the scheduler image (changes need `up -d --build`):
 
-| File | Model | Area |
+| File | Model | Used for |
 |---|---|---|
-| `security_decision.md`, `security_report.md` | decision, reasoning | Security |
-| `lint_decision.md`, `lint_report.md` | decision, reasoning | Code quality |
-| `test_failure_decision.md`, `test_file_decision.md`, `test_mutant_decision.md`, `test_report.md` | decision, reasoning | Test quality |
+| `security_prefilter.md` | decision | Pre-filter of the security findings |
+| `security_decision.md`, `quality_decision.md`, `test_failure_decision.md`, `test_file_decision.md`, `test_mutant_decision.md` | reasoning | Decisions |
+| `security_report.md`, `quality_report.md`, `test_report.md` | reasoning | Summary of an area |
 | `threat_model.md` | reasoning | Draft of the threat model with `create = "generate"` (before step 2; `## System`, `## Request`) |
 
 Each file starts with an introduction for humans that is not sent. The `## ` sections below it are the parts the tool uses:
-- decision prompts: `## Context` (the shared input), `## Question` (per item), `## Labels` with one `### LABEL` section per label;
-- report prompts: `## System` (system message), `## Entries` and `## Summary` (the two kinds of request).
+- `## Context` (rules, facts of the run, threat model), `## Question` (per finding) and `## Labels` with one `### LABEL` section per label, the first one being the default;
+- decisions also `## Answer`: what to write into the fields of the answer;
+- reports: `## System` and `## Summary` with `{{FACTS}}`, in `quality_report.md` also `{{ENTRIES}}` (the groups with title and shortened reason). `## Entries` is no longer sent.
 
-The security and lint prompts are based on the first prompts of this step (`docs/LLMAudit/prompts/`, in the git history up to commit `911ecab`); counting and grouping were moved from the prompts into the tool.
+### Adapting the prompts
+
+The rules in the decision prompts were written for a decision model that only chose a label. For a model that reasons:
+
+**Decisions (`*_decision.md`)**
+1. **Say how to check, not only what to choose.** For findings about data reaching a sink, in this order: where does the data come from (name the line), is it replaced, validated or encoded on the way, does it reach the flagged call, is the code shipped? For dependencies: installed version, fixed version, scope.
+2. **Separate the finding types.** Findings that do not depend on input (weak hash, weak random numbers, weak cryptography, cookie flags) need their own question: what is the value used for? They made up 147 of the 162 real vulnerabilities clef-flash:9b discarded.
+3. **Define the evidence for `FALSE_POSITIVE`.** Only if the code shown proves it, and the reason has to name the line.
+4. **Remove "you may guess"** (rule 1 of `security_decision.md`). What is missing belongs in `review_hint`, and the rule has to say which label applies then (`REAL`).
+5. **Keep `REAL` for "cannot be excluded", use `review_hint` for "I am not sure".** Say when a hint is wanted; otherwise the model writes one for every finding or for none.
+6. **No "think step by step".** `think` controls the reasoning. Each rule once: repetitions cost reasoning tokens in every request.
+
+**Pre-filter (`security_prefilter.md`)**
+- One question, judged only by the threat model; no rule about right or wrong, exploitability or severity.
+- "When in doubt `RELEVANT`". Name the typical noise (files that are not shipped, rules without security relevance), and say that weak cryptography, hashes and random numbers are never noise because of missing input data.
+- As short as possible: the model reads it once per finding. Measure the threshold again after every change.
+
+**Reports (`*_report.md`)**
+- Only `## System` and `## Summary`. Remove the sentences about a classification model, final decisions, `low_confidence` and `review_hint`, and the section `## Entries`.
+- "Summarize the decisions, claim nothing that is not in the facts." Explain `dropped_by_prefilter` if the summary should mention it.
+- Say which numbers count entries or groups and which count findings, and that a group's `count` is its number of findings; otherwise the model mixes them up.
+
+**All prompts:** the data first (`{{ITEM}}`, `{{ENTRIES}}`, `{{FACTS}}`), the task after it. With a long input, a model follows the instruction at the end more reliably.
+
+The security and code quality prompts are based on the first prompts of this step (`docs/LLMAudit/prompts/`, in the git history up to commit `911ecab`); counting and grouping were moved from the prompts into the tool.

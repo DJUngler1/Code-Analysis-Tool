@@ -1,204 +1,272 @@
-"""Step 6, decisions: the decision model labels every item.
+"""Step 6, decisions: the reasoning model decides every item and gives its reasons.
 
-One request to /v1/systemone holds a batch of items: the prompt's context is
-the shared input (`state`), each item is one `choice` question with the
-prompt's labels as options. Ollama scores every question with its own copy of
-the shared input, so the memory a request needs grows with the number of
-questions. A batch therefore ends at `max_questions` or when the text the
-model reads (shared input once per question, plus the questions) would exceed
-`max_input_kib`.
+For each finding (security), group of findings (code quality) or test result
+(test quality), the model answers with one of the prompt's labels, the reason
+for it, a title, a recommendation (for labels that call for action) and a hint
+for a human if something should be checked. The report takes these texts over
+(report.py); no second model call writes them.
 
-A failed request with several questions is split in half and sent again; a
-single question is retried `retries` times. Items without an answer get the
-prompt's default label (REAL, PROJECT, CRITICAL, TEST_GAP) and are flagged for
-review, like answers with a confidence below `review_confidence`.
+One request (/api/chat with a JSON schema) holds `findings_per_request` items of
+the same prompt, fewer if they do not fit the context window:
+- system message: the prompt's `## Context` (with the facts of the run and, for
+  security, the threat model), its labels with their descriptions, and its
+  `## Answer` (what to write into the fields of the answer);
+- user message: the prompt's `## Question` once per item.
+In the answer, the reason comes before the label: the model justifies before it
+decides.
+
+An answer that is not valid (no JSON, an item missing, no valid label or no
+reason) is split in half and asked again; a single item is asked again with
+another seed, `retries` times. Then the item gets the prompt's default label
+(REAL, PROJECT, CRITICAL, TEST_GAP) and is flagged for review. A decision that
+only lacks its title or recommendation after the last attempt counts, without
+them. Flagged for review are also the decisions with a `review_hint`.
+
+Findings the pre-filter dropped (prefilter.py) are not asked; duplicates get the
+label DUPLICATE from the tool.
 """
 
 from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
-from scheduler.evaluation.config import MAX_REQUEST_KIB, DecisionConfig
+from scheduler.evaluation.config import ReasoningConfig
 from scheduler.evaluation.items import AreaItems
-from scheduler.evaluation.ollama import Exchange, OllamaClient
-from scheduler.evaluation.prompts import DecisionPrompt, decision_prompt, render
+from scheduler.evaluation.ollama import Exchange, OllamaClient, answer_json, clean_text
+from scheduler.evaluation.prompts import LabelPrompt, decision_prompt, render
 from scheduler.evaluation.threat import NO_THREAT_MODEL
 
 PROMPTS = {
     "static": "security_decision",
     "dependency": "security_decision",
-    "lint_group": "lint_decision",
-    "static_group": "lint_decision",
+    "lint_group": "quality_decision",
+    "static_group": "quality_decision",
     "test_failure": "test_failure_decision",
     "weak_file": "test_file_decision",
     "mutant": "test_mutant_decision",
 }
-BODY_LIMIT = (MAX_REQUEST_KIB - 4) * 1024  # the endpoint's limit, with room for the JSON around the text
+# Labels that call for action: their decisions need a recommendation.
+ACTION_LABELS = ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
+TEXT_FIELDS = ("title", "reason", "recommendation", "review_hint")
 PROGRESS_STEPS = 10
 
 
 @dataclass
 class DecisionStats:
-    items: int = 0
+    items: int = 0  # items asked (without duplicates and the findings the pre-filter dropped)
+    decided: int = 0
     requests: int = 0
+    reused_requests: int = 0  # of these, answered by the log of an earlier evaluation (--resume)
     failed_requests: int = 0
+    invalid_answers: int = 0
     split_requests: int = 0
     duration_seconds: float = 0.0
-    input_tokens: int = 0
-    defaulted: int = 0
-    low_confidence: int = 0
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    defaulted: int = 0  # no valid answer: the default label
+    texts_missing: int = 0  # a valid label and reason, but no title or recommendation
+    review: int = 0  # flagged for review: defaulted, or with a review hint
     labels: Counter = field(default_factory=Counter)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        return self.decided == self.items and not self.defaulted and not self.texts_missing
 
     def to_json(self) -> dict:
-        return {"items": self.items, "requests": self.requests, "failed_requests": self.failed_requests,
-                "split_requests": self.split_requests, "duration_seconds": round(self.duration_seconds, 1),
-                "input_tokens": self.input_tokens, "defaulted": self.defaulted,
-                "low_confidence": self.low_confidence, "labels": dict(self.labels)}
-
-    @classmethod
-    def from_json(cls, data: dict) -> DecisionStats:
-        """The statistics of an earlier evaluation (to_json), for decisions that are reused."""
-        names = ("items", "requests", "failed_requests", "split_requests", "duration_seconds", "input_tokens",
-                 "defaulted", "low_confidence")
-        return cls(**{name: data[name] for name in names if name in data}, labels=Counter(data.get("labels") or {}))
+        return {"items": self.items, "decided": self.decided, "requests": self.requests,
+                "reused_requests": self.reused_requests, "failed_requests": self.failed_requests,
+                "invalid_answers": self.invalid_answers, "split_requests": self.split_requests,
+                "duration_seconds": round(self.duration_seconds, 1), "prompt_tokens": self.prompt_tokens,
+                "output_tokens": self.output_tokens, "defaulted": self.defaulted,
+                "texts_missing": self.texts_missing, "review": self.review, "labels": dict(self.labels),
+                "notes": self.notes}
 
 
-@dataclass
-class Batch:
-    prompt: DecisionPrompt
-    state: str
-    questions: dict[str, dict]
+def system_message(prompt: LabelPrompt, area: AreaItems, language: str) -> str:
+    values = {"RUN_CONTEXT": json.dumps(area.context, ensure_ascii=False),
+              "THREAT_MODEL": area.threat_model or NO_THREAT_MODEL, "REPORT_LANGUAGE": language}
+    labels = "\n".join(f"- {label}: {text}" for label, text in prompt.labels.items())
+    return "\n\n".join((render(prompt.context, **values), f"Labels:\n{labels}", render(prompt.answer, **values)))
 
 
-def question_for(prompt: DecisionPrompt, item: dict) -> dict:
-    shown = json.dumps({"id": item["id"], **item["data"]}, ensure_ascii=False)
-    return {"type": "choice", "instructions": render(prompt.question, ITEM=shown), "criteria": prompt.labels}
+def question_for(prompt: LabelPrompt, item: dict) -> str:
+    return render(prompt.question, ITEM=json.dumps({"id": item["id"], **item["data"]}, ensure_ascii=False))
 
 
-def shared_input(prompt: DecisionPrompt, area: AreaItems) -> str:
-    """The `state` of a request: the prompt's context with the run's facts (and, for security, the threat model).
-
-    --resume compares it with the logged requests, so a changed threat model labels the area again."""
-    return render(prompt.context, RUN_CONTEXT=json.dumps(area.context, ensure_ascii=False),
-                  THREAT_MODEL=area.threat_model or NO_THREAT_MODEL)
-
-
-def questions_of(area: AreaItems) -> dict[str, tuple[str, dict]]:
-    """Per item: the shared input and the question, exactly as decide_area sends them."""
-    asked: dict[str, tuple[str, dict]] = {}
-    for name in dict.fromkeys(PROMPTS[item["kind"]] for item in area.items):
-        prompt = decision_prompt(name)
-        state = shared_input(prompt, area)
-        for item in area.items:
-            if PROMPTS[item["kind"]] == name:
-                asked[item["id"]] = (state, question_for(prompt, item))
-    return asked
+def answer_schema(labels: Collection[str]) -> dict:
+    """The answer: per item the reason first, then the label."""
+    text = {"type": "string"}
+    properties = {"id": text, "reason": text, "label": {"type": "string", "enum": list(labels)}, "title": text,
+                  "recommendation": text, "review_hint": text}
+    return {"type": "object",
+            "properties": {"decisions": {"type": "array", "items": {"type": "object", "properties": properties,
+                                                                    "required": list(properties)}}},
+            "required": ["decisions"]}
 
 
-def pack(items: list[dict], prompt: DecisionPrompt, state: str, config: DecisionConfig) -> list[Batch]:
-    """Consecutive items in batches within the limits (at least one item per batch)."""
-    state_bytes = len(state.encode())
-    limit = config.max_input_kib * 1024
-    batches: list[Batch] = []
-    current: dict[str, dict] = {}
-    read = body = 0
-    for item in items:
-        question = question_for(prompt, item)
-        size = len(json.dumps(question, ensure_ascii=False).encode())
-        if current and (len(current) >= config.max_questions or read + state_bytes + size > limit
-                        or body + size + state_bytes > BODY_LIMIT):
-            batches.append(Batch(prompt, state, current))
-            current, read, body = {}, 0, 0
-        current[item["id"]] = question
-        read += state_bytes + size
-        body += size
-    if current:
-        batches.append(Batch(prompt, state, current))
-    return batches
-
-
-def decide_area(client: OllamaClient, config: DecisionConfig, area: AreaItems, *,
+def decide_area(client: OllamaClient, config: ReasoningConfig, area: AreaItems, *, language: str,
+                decisions: dict[str, dict], stats: DecisionStats, skip: Collection[str] = (),
                 log: Callable[[Exchange], None] = lambda exchange: None,
-                out: Callable[[str], None] = print) -> tuple[dict[str, dict], DecisionStats]:
-    """Decisions for every item of the area and every duplicate, keyed by id."""
-    stats = DecisionStats(items=len(area.items))
-    decisions: dict[str, dict] = {}
-    batches: list[Batch] = []
-    for name in dict.fromkeys(PROMPTS[item["kind"]] for item in area.items):
-        prompt = decision_prompt(name)
-        state = shared_input(prompt, area)
-        batches += pack([item for item in area.items if PROMPTS[item["kind"]] == name], prompt, state, config)
-    done = 0
-    next_report = 1
-    for batch in batches:
-        _decide(client, config, batch, decisions, stats, log)
-        done += len(batch.questions)
-        if stats.items and done * PROGRESS_STEPS >= next_report * stats.items and done < stats.items:
-            out(f"    {area.area.replace('_', ' ')}: {done} of {stats.items} labeled ({stats.requests} requests)")
-            next_report = done * PROGRESS_STEPS // stats.items + 1
+                out: Callable[[str], None] = print) -> None:
+    """Fills `decisions` (by id) and `stats`, also as far as it got when Ollama stops answering.
+
+    `skip`: ids that are already decided (dropped by the pre-filter)."""
     for duplicate, canonical in area.duplicates.items():
         decisions[duplicate] = {"label": "DUPLICATE", "duplicate_of": canonical, "decided_by": "tool"}
         stats.labels["DUPLICATE"] += 1
-    return decisions, stats
+    items = [item for item in area.items if item["id"] not in skip]
+    stats.items = len(items)
+    next_report = 1
+    for name in dict.fromkeys(PROMPTS[item["kind"]] for item in items):
+        prompt = decision_prompt(name)
+        decider = _Decider(client, config, prompt, system_message(prompt, area, language), decisions, stats, log)
+        for batch in decider.pack([item for item in items if PROMPTS[item["kind"]] == name]):
+            decider.decide(batch)
+            if stats.decided * PROGRESS_STEPS >= next_report * stats.items and stats.decided < stats.items:
+                out(f"    {area.area.replace('_', ' ')}: {stats.decided} of {stats.items} decided "
+                    f"({stats.requests} requests)")
+                next_report = stats.decided * PROGRESS_STEPS // stats.items + 1
 
 
-def _decide(client: OllamaClient, config: DecisionConfig, batch: Batch, decisions: dict[str, dict],
-            stats: DecisionStats, log: Callable[[Exchange], None]) -> None:
-    single = len(batch.questions) == 1
-    # A request with several items is split instead of repeated; a single item is repeated `retries` times.
-    exchange = client.decide(config.model, batch.state, batch.questions, retries=config.retries if single else 0,
-                             timeout=config.timeout_seconds, keep_alive=config.keep_alive)
+class _Decider:
+    """The requests of one prompt."""
+
+    def __init__(self, client: OllamaClient, config: ReasoningConfig, prompt: LabelPrompt, system: str,
+                 decisions: dict[str, dict], stats: DecisionStats, log: Callable[[Exchange], None]):
+        self.client, self.config, self.prompt, self.system = client, config, prompt, system
+        self.decisions, self.stats, self.log = decisions, stats, log
+        self.schema = answer_schema(prompt.labels)
+        self.incomplete: dict[str, dict] = {}  # decisions without a title or recommendation, until the last attempt
+        self.error = "no valid answer"
+
+    def pack(self, items: list[dict]) -> list[list[dict]]:
+        """Consecutive items in batches that fit the context window (at least one item per batch)."""
+        budget = self.config.input_chars() - len(self.system)
+        batches: list[list[dict]] = []
+        current: list[dict] = []
+        size = 0
+        for item in items:
+            length = len(question_for(self.prompt, item)) + 2
+            if length > budget and not self.stats.notes:
+                self.stats.notes.append("at least one decision request is longer than the context window allows "
+                                        "(estimated with chars_per_token); sent anyway")
+            if current and (len(current) >= self.config.findings_per_request or size + length > budget):
+                batches.append(current)
+                current, size = [], 0
+            current.append(item)
+            size += length
+        if current:
+            batches.append(current)
+        return batches
+
+    def decide(self, batch: list[dict], attempt: int = 0) -> None:
+        answer = self._ask(batch, attempt)
+        missing = self._take(batch, answer)
+        if not missing:
+            return
+        if answer is not None:  # valid JSON, but decisions missing or incomplete
+            self.stats.invalid_answers += 1
+        if len(missing) > 1:  # a smaller request gives a shorter answer: split and ask again
+            self.stats.split_requests += 1
+            half = len(missing) // 2
+            self.decide(missing[:half], attempt)
+            self.decide(missing[half:], attempt)
+        elif attempt < self.config.retries:
+            self.decide(missing, attempt + 1)
+        else:
+            self._give_up(missing[0]["id"])
+
+    def _take(self, batch: list[dict], answer: dict | None) -> list[dict]:
+        """Store the complete decisions of an answer; returns the items without one."""
+        written = [entry for entry in (answer or {}).get("decisions") or [] if isinstance(entry, dict)]
+        ids = {item["id"] for item in batch}
+        if len(batch) == 1 and len(written) == 1:  # one question, one answer: they belong together
+            written = [written[0] | {"id": batch[0]["id"]}]
+        done: set[str] = set()
+        for entry in written:
+            item_id = entry.get("id")
+            if item_id not in ids or item_id in done:
+                continue
+            decision = validate(entry, self.prompt.labels)
+            if decision is None:
+                continue
+            if decision["title"] is None or (decision["label"] in ACTION_LABELS
+                                             and decision["recommendation"] is None):
+                self.incomplete[item_id] = decision
+                continue
+            done.add(item_id)
+            self._store(item_id, decision)
+        if answer is not None and len(done) < len(batch):
+            self.error = "the answer has no valid label and reason"
+        return [item for item in batch if item["id"] not in done]
+
+    def _give_up(self, item_id: str) -> None:
+        decision = self.incomplete.get(item_id)
+        if decision is not None:  # the decision itself is valid
+            self.stats.texts_missing += 1
+            self._store(item_id, decision)
+            return
+        self.stats.defaulted += 1
+        self._store(item_id, {"label": self.prompt.default, **{name: None for name in TEXT_FIELDS}, "review": True,
+                              "decided_by": "default",
+                              "error": f"no valid answer after {self.config.retries + 1} attempts: {self.error}"})
+
+    def _store(self, item_id: str, decision: dict) -> None:
+        self.decisions[item_id] = decision
+        self.stats.decided += 1
+        self.stats.labels[decision["label"]] += 1
+        self.stats.review += decision["review"]
+
+    def _ask(self, batch: list[dict], attempt: int) -> dict | None:
+        user = "\n\n".join(question_for(self.prompt, item) for item in batch)
+        exchange = ask(self.client, self.config, self.system, user, self.schema, attempt)
+        self.log(exchange)
+        record_exchange(self.stats, exchange)
+        if exchange.response is None:
+            self.error = exchange.error or "no answer"
+            return None
+        answer = answer_json(exchange)
+        if answer is None:  # no JSON, e.g. cut off at num_predict
+            self.stats.invalid_answers += 1
+            self.error = "the answer is no valid JSON"
+        return answer
+
+
+def validate(entry: dict, labels: Collection[str]) -> dict | None:
+    """The decision for decisions.json, or None without a valid label and reason."""
+    label = str(entry.get("label") or "").strip().upper()
+    texts = {name: clean_text(entry.get(name)) for name in TEXT_FIELDS}
+    if label not in labels or texts["reason"] is None:
+        return None
+    if label not in ACTION_LABELS:
+        texts["recommendation"] = None
+    return {"label": label, **texts, "review": texts["review_hint"] is not None, "decided_by": "model"}
+
+
+# --- requests to the reasoning model, also for the summaries (report.py) ---
+
+
+def ask(client: OllamaClient, config: ReasoningConfig, system: str, user: str, schema: dict,
+        attempt: int) -> Exchange:
+    """One request with the settings of [llm.reasoning]; a repeated one (attempt > 0) with another seed."""
+    options = config.options()
+    if attempt:  # the same seed gives the same answer again
+        options["seed"] = config.seed + attempt
+    return client.chat(config.model, system, user, schema, options=options, think=config.think,
+                       retries=config.retries, timeout=config.timeout_seconds, keep_alive=config.keep_alive)
+
+
+def record_exchange(stats, exchange: Exchange) -> None:
+    """Count a request in the statistics (DecisionStats or report.SummaryStats)."""
     stats.requests += 1
+    stats.reused_requests += exchange.reused
     stats.duration_seconds += exchange.duration_seconds
-    log(exchange)
     if exchange.response is None:
         stats.failed_requests += 1
-        if not single:  # a smaller request needs less memory: split and try again
-            stats.split_requests += 1
-            ids = list(batch.questions)
-            for half in (ids[: len(ids) // 2], ids[len(ids) // 2:]):
-                _decide(client, config, Batch(batch.prompt, batch.state, {i: batch.questions[i] for i in half}),
-                        decisions, stats, log)
-            return
-        (item_id,) = batch.questions
-        _default(batch.prompt, item_id, decisions, stats, exchange.error or "no answer")
         return
-    stats.input_tokens += int((exchange.response.get("usage") or {}).get("input_tokens") or 0)
-    answers = exchange.response.get("answers") or {}
-    missing = []
-    for item_id in batch.questions:
-        answer = answers.get(item_id) or {}
-        label = answer.get("choice")
-        if label not in batch.prompt.labels:
-            missing.append(item_id)
-            continue
-        confidence = float(answer.get("confidence") or 0.0)
-        review = confidence < config.review_confidence
-        decisions[item_id] = {
-            "label": label,
-            "confidence": round(confidence, 4),
-            "probabilities": {name: round(float(value), 4)
-                              for name, value in (answer.get("probabilities") or {}).items()},
-            "review": review,
-            "decided_by": "model",
-        }
-        stats.labels[label] += 1
-        stats.low_confidence += review
-    for item_id in missing:  # asked again one by one
-        if single:
-            _default(batch.prompt, item_id, decisions, stats, "the answer has no valid label")
-        else:
-            _decide(client, config, Batch(batch.prompt, batch.state, {item_id: batch.questions[item_id]}),
-                    decisions, stats, log)
-
-
-def _default(prompt: DecisionPrompt, item_id: str, decisions: dict[str, dict], stats: DecisionStats,
-             error: str) -> None:
-    decisions[item_id] = {"label": prompt.default, "confidence": None, "probabilities": {}, "review": True,
-                          "decided_by": "default", "error": error}
-    stats.labels[prompt.default] += 1
-    stats.defaulted += 1
-    stats.low_confidence += 1
+    stats.prompt_tokens += int(exchange.response.get("prompt_eval_count") or 0)
+    stats.output_tokens += int(exchange.response.get("eval_count") or 0)

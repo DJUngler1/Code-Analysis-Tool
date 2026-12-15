@@ -3,10 +3,16 @@
 Built by Python alone from run.json, the summary.json of steps 2 to 6 and the
 report.json of each area of step 6. Tables, numbers and order come from the
 reports; the texts the reasoning model wrote are used as written. Headings
-are German when [llm] report_language is German, English otherwise.
+are German when [llm] report_language is German, English otherwise. Findings
+the pre-filter dropped are listed on their own (security). The review list has
+every decision the reasoning model gave a review hint for, and those without a
+valid answer (default label).
 
 Runs at the end of step 6, and on its own for an evaluated run folder:
     python -m scheduler.evaluation.audit <run folder>
+Evaluations of earlier versions of the tool (with a re-check or labels by the
+decision model) are refused: their audit would be overwritten with one that
+lacks their texts.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from scheduler.evaluation.threat import run_threat_model
 STEP_DIR = EVALUATION_DIR
 AREAS = ("security", "code_quality", "test_quality")
 STEPS = ((2, LINT_DIR), (3, STATIC_DIR), (4, DEPENDENCIES_DIR), (5, TESTS_DIR), (6, STEP_DIR))
+MODEL_ROLES = ("prefilter", "reasoning")
 AUDIT_MD = "audit.md"
 AUDIT_JSON = "audit.json"
 
@@ -35,7 +42,7 @@ TEXTS = {
         "models": "Models", "step": "Step", "status": "Status", "complete": "complete", "incomplete": "incomplete",
         "not_run": "not run", "steps": {2: "2 – linters and formatters", 3: "3 – static code analysis",
                                         4: "4 – dependencies", 5: "5 – tests", 6: "6 – LLM evaluation"},
-        "decision_model": "decisions", "report_model": "reports",
+        "prefilter_model": "pre-filter", "reasoning_model": "decisions and summaries",
         "not_evaluated": "Not evaluated.", "limits": "Limits of this run", "id": "Id", "severity": "Severity",
         "title_col": "Title", "location": "Location / package", "recommendation": "Recommendation",
         "label": "Label", "reason": "Reason", "real_findings": "REAL findings", "filtered": "Filtered",
@@ -53,22 +60,37 @@ TEXTS = {
         "branches": "Branches", "score": "Score", "files": "Files", "sample": "sample", "all_files": "all files",
         "critical_files": "Critical files with little or no test coverage", "file": "File",
         "project_failures": "Failed tests, cause in the project", "test_gaps": "Changes no test detects, TEST_GAP",
-        "other_entries": "Other entries", "area": "Area", "confidence": "Confidence", "hint": "Review hint",
-        "low_confidence": "low confidence", "no_review": "Nothing to review.",
-        "security_line": "Security: {real} REAL findings{severity} of {total} findings; {filtered} filtered, "
-                         "{duplicates} duplicates merged.",
+        "other_entries": "Other entries", "area": "Area", "hint": "Review hint",
+        "no_answer": "No valid answer of the reasoning model; the label is the default.",
+        "no_review": "Nothing to review.",
+        "example_of_group": "{location}: {reason}",
+        "prefiltered": "Dropped by the pre-filter",
+        "prefiltered_intro": "The decision model ({model}) was sure that these findings are noise according to the "
+                             "threat model (probability of at least {probability}). The reasoning model did not "
+                             "see them.",
+        "rule_package": "Rule / package", "prefiltered_findings": "{subject}: {count} {findings_word}",
+        "probability": "Probability of NOISE",
+        "security_line": "Security: {real} REAL findings{severity} of {total} findings; {filtered} filtered"
+                         "{prefiltered}, {duplicates} duplicates merged.",
+        "security_prefiltered": ", {count} dropped by the pre-filter",
         "security_moved": " {moved} findings of the static code analysis are in code quality (category neither "
                           "security, correctness nor reliability).",
-        "lint_line": "Code quality: {real_groups} REAL groups with {real} findings of {total} findings "
+        "quality_line": "Code quality: {real_groups} REAL groups with {real} findings of {total} findings "
                      "({groups} groups{static}); the formatters changed {files} files (+{added} / −{removed} lines).",
-        "lint_static": "; {count} findings from the static code analysis",
+        "quality_static": "; {count} findings from the static code analysis",
         "tests_line": "Tests: {counts}.",
         "coverage_line": "Line coverage: {values}.", "mutation_line": "Mutation score: {values}.",
-        "review_line": "To review: {low} decisions with low confidence, {hints} review hints.",
+        "review_line": "To review: {hints} decisions with a review hint, {defaults} without a valid answer.",
         "no_tests": "no test ran",
-        "method_labels": "The labels come from a local language model and can be wrong. Decisions with low "
-                         "confidence and entries with a review hint are in the review list.",
-        "texts_missing": "{count} entries have no texts (the reasoning model gave no valid answer).",
+        "method_labels": "The labels and their reasons come from local language models and can be wrong. Decisions "
+                         "with a review hint or without a valid answer are in the review list.",
+        "prefilter_line": "Pre-filter ([llm.prefilter]): the decision model judged the security findings by the "
+                          "threat model alone, without their code; dropped from a probability of {probability} for "
+                          "NOISE.",
+        "prefilter_off": "Pre-filter ([llm.prefilter]): off; the reasoning model decided every finding.",
+        "prefilter_skipped": "Pre-filter ([llm.prefilter]): skipped, there was no threat model to judge by.",
+        "texts_missing": "{count} entries have no reason, title or recommendation (the reasoning model gave no "
+                         "valid answer).",
         "excerpt_calls": "Code of the security findings: the function with the finding (up to 3 lines after it) and "
                          "the functions called there, also in other files, {depth} levels deep; at most {chars} "
                          "characters{comments}.",
@@ -76,14 +98,14 @@ TEXTS = {
                          "{chars} characters{comments}.",
         "excerpt_no_comments": ", without comments",
         "skipped": "skipped", "settings": "Settings",
-        "decisions_reused": "Decisions ({areas}) taken over from the evaluation started {started} (same decision "
-                            "model, settings and questions); only the reports were written again.",
-        "threat_model_line": "Threat model ({source}, SHA-256 {sha}): used for the security decisions and texts"
+        "requests_reused": "{reused} of {requests} requests were answered by the log of an earlier evaluation "
+                           "(--resume): the same request to the same model.",
+        "threat_model_line": "Threat model ({source}, SHA-256 {sha}): used for the security decisions"
                              "{shortened}.",
         "threat_model_sources": {"project": "committed to the project", "results": "confirmed in the tool"},
         "threat_model_confirmed": " on {date}",
         "threat_model_shortened": " (shortened to {limit} of {chars} characters)",
-        "threat_model_missing": "No threat model: the security decisions and texts were made without one.",
+        "threat_model_missing": "No threat model: the security decisions were made without one.",
         "threat_model_text": "Threat model",
     },
     "de": {
@@ -95,7 +117,7 @@ TEXTS = {
         "incomplete": "unvollständig", "not_run": "nicht gelaufen",
         "steps": {2: "2 – Linter und Formatter", 3: "3 – statische Codeanalyse", 4: "4 – Abhängigkeiten",
                   5: "5 – Tests", 6: "6 – LLM-Auswertung"},
-        "decision_model": "Entscheidungen", "report_model": "Berichte",
+        "prefilter_model": "Vorfilter", "reasoning_model": "Entscheidungen und Zusammenfassungen",
         "not_evaluated": "Nicht ausgewertet.", "limits": "Grenzen dieses Laufs", "id": "Id",
         "severity": "Schwere", "title_col": "Titel", "location": "Ort / Paket", "recommendation": "Empfehlung",
         "label": "Label", "reason": "Begründung", "real_findings": "REAL-Befunde", "filtered": "Herausgefiltert",
@@ -115,23 +137,38 @@ TEXTS = {
         "critical_files": "Kritische Dateien mit wenig oder keiner Testabdeckung", "file": "Datei",
         "project_failures": "Fehlgeschlagene Tests, Ursache im Projekt",
         "test_gaps": "Änderungen, die kein Test erkennt, TEST_GAP", "other_entries": "Weitere Einträge",
-        "area": "Bereich", "confidence": "Konfidenz", "hint": "Prüfhinweis", "low_confidence": "niedrige Konfidenz",
+        "area": "Bereich", "hint": "Prüfhinweis",
+        "no_answer": "Keine gültige Antwort des Reasoning-Modells; das Label ist der Standard.",
         "no_review": "Nichts zu prüfen.",
+        "example_of_group": "{location}: {reason}",
+        "prefiltered": "Vom Vorfilter verworfen",
+        "prefiltered_intro": "Das Entscheidungsmodell ({model}) war sich sicher, dass diese Befunde laut "
+                             "Bedrohungsmodell Rauschen sind (Wahrscheinlichkeit mindestens {probability}). Das "
+                             "Reasoning-Modell hat sie nicht gesehen.",
+        "rule_package": "Regel / Paket", "prefiltered_findings": "{subject}: {count} {findings_word}",
+        "probability": "Wahrscheinlichkeit für NOISE",
         "security_line": "Sicherheit: {real} REAL-Befunde{severity} von {total} Befunden; {filtered} "
-                         "herausgefiltert, {duplicates} Duplikate zusammengeführt.",
+                         "herausgefiltert{prefiltered}, {duplicates} Duplikate zusammengeführt.",
+        "security_prefiltered": ", {count} vom Vorfilter verworfen",
         "security_moved": " {moved} Befunde der statischen Codeanalyse stehen unter Codequalität (Kategorie "
                           "weder security noch correctness noch reliability).",
-        "lint_line": "Codequalität: {real_groups} REAL-Gruppen mit {real} von {total} Befunden ({groups} Gruppen"
+        "quality_line": "Codequalität: {real_groups} REAL-Gruppen mit {real} von {total} Befunden ({groups} Gruppen"
                      "{static}); die Formatter änderten {files} Dateien (+{added} / −{removed} Zeilen).",
-        "lint_static": "; {count} Befunde aus der statischen Codeanalyse",
+        "quality_static": "; {count} Befunde aus der statischen Codeanalyse",
         "tests_line": "Tests: {counts}.",
         "coverage_line": "Zeilenabdeckung: {values}.", "mutation_line": "Mutations-Score: {values}.",
-        "review_line": "Zu prüfen: {low} Entscheidungen mit niedriger Konfidenz, {hints} Prüfhinweise.",
+        "review_line": "Zu prüfen: {hints} Entscheidungen mit Prüfhinweis, {defaults} ohne gültige Antwort.",
         "no_tests": "kein Test lief",
-        "method_labels": "Die Labels stammen von einem lokalen Sprachmodell und können falsch sein. "
-                         "Entscheidungen mit niedriger Konfidenz und Einträge mit Prüfhinweis stehen in der "
-                         "Liste „Zu prüfen“.",
-        "texts_missing": "{count} Einträge haben keine Texte (das Reasoning-Modell gab keine gültige Antwort).",
+        "method_labels": "Die Labels und ihre Begründungen stammen von lokalen Sprachmodellen und können falsch "
+                         "sein. Entscheidungen mit Prüfhinweis oder ohne gültige Antwort stehen in der Liste "
+                         "„Zu prüfen“.",
+        "prefilter_line": "Vorfilter ([llm.prefilter]): Das Entscheidungsmodell beurteilte die Sicherheitsbefunde "
+                          "nur anhand des Bedrohungsmodells, ohne ihren Code; verworfen ab einer Wahrscheinlichkeit "
+                          "von {probability} für NOISE.",
+        "prefilter_off": "Vorfilter ([llm.prefilter]): aus; das Reasoning-Modell hat jeden Befund entschieden.",
+        "prefilter_skipped": "Vorfilter ([llm.prefilter]): übersprungen, es gab kein Bedrohungsmodell als Maßstab.",
+        "texts_missing": "Bei {count} Einträgen fehlt Begründung, Titel oder Empfehlung (das Reasoning-Modell gab "
+                         "keine gültige Antwort).",
         "excerpt_calls": "Code der Sicherheitsbefunde: die Funktion mit dem Fund (bis 3 Zeilen danach) und die dort "
                          "aufgerufenen Funktionen, auch in anderen Dateien, {depth} Ebenen tief; höchstens "
                          "{chars} Zeichen{comments}.",
@@ -139,16 +176,15 @@ TEXTS = {
                          "Zeichen{comments}.",
         "excerpt_no_comments": ", ohne Kommentare",
         "skipped": "übersprungen", "settings": "Einstellungen",
-        "decisions_reused": "Entscheidungen ({areas}) übernommen aus der Auswertung vom {started} (gleiches "
-                            "Entscheidungsmodell, gleiche Einstellungen und Fragen); nur die Berichte wurden neu "
-                            "geschrieben.",
-        "threat_model_line": "Bedrohungsmodell ({source}, SHA-256 {sha}): genutzt für die Entscheidungen und Texte "
-                             "im Bereich Sicherheit{shortened}.",
+        "requests_reused": "{reused} von {requests} Anfragen beantwortete das Protokoll einer früheren Auswertung "
+                           "(--resume): dieselbe Anfrage an dasselbe Modell.",
+        "threat_model_line": "Bedrohungsmodell ({source}, SHA-256 {sha}): genutzt für die Entscheidungen im Bereich "
+                             "Sicherheit{shortened}.",
         "threat_model_sources": {"project": "im Projekt committet", "results": "im Tool bestätigt"},
         "threat_model_confirmed": " am {date}",
         "threat_model_shortened": " (gekürzt auf {limit} von {chars} Zeichen)",
-        "threat_model_missing": "Kein Bedrohungsmodell: Die Entscheidungen und Texte im Bereich Sicherheit "
-                                "entstanden ohne.",
+        "threat_model_missing": "Kein Bedrohungsmodell: Die Entscheidungen im Bereich Sicherheit entstanden "
+                                "ohne.",
         "threat_model_text": "Bedrohungsmodell",
     },
 }
@@ -198,15 +234,22 @@ def build_audit(run_dir: Path, evaluation: dict) -> dict:
                          "text": run_threat_model(run_dir, 10**9)[0]},
         "method": {
             "settings": {key: settings.get(key) for key in ("report_language", "areas")} if settings else {},
-            "decision": settings.get("decision"),
-            "report": settings.get("report"),
-            "report_overrides": settings.get("report_overrides") or {},
+            "prefilter": settings.get("prefilter"),
+            "prefilter_ran": bool((status.get("security") or {}).get("prefilter")),
+            "reasoning": settings.get("reasoning"),
+            "reasoning_overrides": settings.get("reasoning_overrides") or {},
             "input": settings.get("input") or {},
-            "decisions_reused": {area["area"]: area["decisions_reused_from"] for area in evaluation.get("areas", [])
-                                 if area.get("decisions_reused_from")},
+            "requests": _requests(evaluation),
             "errors": evaluation.get("errors", []),
         },
     }
+
+
+def _requests(evaluation: dict) -> dict[str, int]:
+    """All requests of the evaluation, and how many of them an earlier evaluation had answered (--resume)."""
+    phases = [area[name] for area in evaluation.get("areas", []) for name in ("prefilter", "decisions", "report")
+              if area.get(name)]
+    return {key: sum(phase.get(key, 0) for phase in phases) for key in ("requests", "reused_requests")}
 
 
 def key_figures(reports: dict[str, dict | None]) -> dict:
@@ -220,13 +263,14 @@ def key_figures(reports: dict[str, dict | None]) -> dict:
             "real": labels.get("REAL", 0),
             "real_by_severity": stats.get("real_by_severity", {}),
             "filtered": labels.get("FALSE_POSITIVE", 0) + labels.get("NOISE", 0),
+            "prefiltered": stats.get("prefiltered", 0),
             "duplicates": labels.get("DUPLICATE", 0),
             "static_in_code_quality": stats.get("static_findings_in_code_quality", 0),
         }
-    lint = reports.get("code_quality")
-    if lint:
-        stats = lint["statistics"]
-        changes = lint.get("formatter_changes", {})
+    quality = reports.get("code_quality")
+    if quality:
+        stats = quality["statistics"]
+        changes = quality.get("formatter_changes", {})
         figures["code_quality"] = {
             "findings": stats.get("input_findings", 0),
             "static_findings": stats.get("static_findings", 0),
@@ -246,8 +290,8 @@ def key_figures(reports: dict[str, dict | None]) -> dict:
             "mutation_score": {run["suite"]: run.get("score") for run in stats.get("mutation", [])},
         }
     review = review_list(reports)
-    figures["review"] = {"low_confidence": sum(entry["low_confidence_decisions"] for entry in review),
-                         "review_hints": sum(1 for entry in review if entry["review_hint"])}
+    figures["review"] = {"review_hints": sum(1 for entry in review if entry["review_hint"]),
+                         "without_answer": sum(1 for entry in review if entry["without_answer"])}
     return figures
 
 
@@ -262,16 +306,18 @@ def entry_id(entry: dict) -> str:
 
 
 def review_list(reports: dict[str, dict | None]) -> list[dict]:
+    """The decisions to look at: with a review hint, or without a valid answer (default label)."""
     review = []
     for area in AREAS:
         for entry in entries_of(reports.get(area)):
-            if entry.get("review") or entry.get("review_hint"):
-                low = entry.get("low_confidence_findings")  # a security group: its findings' own decisions
-                review.append({"area": area, "id": entry_id(entry), "label": entry.get("label"),
-                               "confidence": entry.get("confidence"), "low_confidence": bool(entry.get("review")),
-                               "low_confidence_decisions": low if low is not None else int(bool(entry.get("review"))),
-                               "count": entry.get("count") if low is not None else None,
-                               "title": entry.get("title"), "review_hint": entry.get("review_hint")})
+            for finding in entry.get("findings") or [entry]:  # a security group keeps each finding's own decision
+                if not finding.get("review"):
+                    continue
+                review.append({"area": area, "id": entry_id(entry), "finding": (finding.get("source_ids") or ["?"])[0],
+                               "label": entry.get("label"), "title": finding.get("title"),
+                               "location": _review_location(finding),
+                               "without_answer": finding.get("decided_by") in ("default", "missing"),
+                               "review_hint": finding.get("review_hint")})
     return review
 
 
@@ -342,7 +388,7 @@ def render_markdown(audit: dict) -> str:
     lines = [f"# {t['title']}: {Path(project).name}", ""]
     lines += _overview(audit, t)
     lines += _key_figures(audit, t)
-    lines += _security(audit["areas"]["security"], t)
+    lines += _security(audit, t)
     lines += _code_quality(audit["areas"]["code_quality"], t)
     lines += _test_quality(audit["areas"]["test_quality"], t)
     lines += _review(audit, t)
@@ -352,8 +398,7 @@ def render_markdown(audit: dict) -> str:
 
 def _overview(audit: dict, t: dict) -> list[str]:
     models = audit.get("models", {})
-    model_text = ", ".join(f"{t[role + '_model']}: {models[role]['name']}" for role in ("decision", "report")
-                           if role in models)
+    model_text = ", ".join(f"{t[role + '_model']}: {models[role]['name']}" for role in MODEL_ROLES if role in models)
     languages = ", ".join(f"{language} {share:.0%}" for language, share in audit.get("languages", {}).items())
     lines = [f"## {t['overview']}", ""]
     lines += table(["", ""], [[t["project"], audit.get("project")], [t["commit"], (audit.get("commit") or "")[:12]],
@@ -374,17 +419,19 @@ def _key_figures(audit: dict, t: dict) -> list[str]:
         lines.append("- " + t["security_line"].format(real=security["real"], total=security["findings"],
                                                       severity=f" ({severity})" if severity else "",
                                                       filtered=security["filtered"],
+                                                      prefiltered=t["security_prefiltered"].format(
+                                                          count=security["prefiltered"])
+                                                      if security.get("prefiltered") else "",
                                                       duplicates=security["duplicates"])
                      + (t["security_moved"].format(moved=security["static_in_code_quality"])
                         if security.get("static_in_code_quality") else ""))
-    lint = figures.get("code_quality")
-    if lint:
-        lines.append("- " + t["lint_line"].format(real_groups=lint["real_groups"], real=lint["real_findings"],
-                                                  total=lint["findings"], groups=lint["groups"],
-                                                  static=t["lint_static"].format(count=lint["static_findings"])
-                                                  if lint.get("static_findings") else "",
-                                                  files=lint["files_changed"], added=lint["lines_added"],
-                                                  removed=lint["lines_removed"]))
+    quality = figures.get("code_quality")
+    if quality:
+        lines.append("- " + t["quality_line"].format(
+            real_groups=quality["real_groups"], real=quality["real_findings"], total=quality["findings"],
+            groups=quality["groups"], static=t["quality_static"].format(count=quality["static_findings"])
+            if quality.get("static_findings") else "", files=quality["files_changed"],
+            added=quality["lines_added"], removed=quality["lines_removed"]))
     tests = figures.get("test_quality")
     if tests:
         counts = ", ".join(f"{count} {outcome}" for outcome, count in tests["tests"].items() if count)
@@ -396,7 +443,7 @@ def _key_figures(audit: dict, t: dict) -> list[str]:
             values = ", ".join(f"{suite} {percent(score)}" for suite, score in tests["mutation_score"].items())
             lines.append("- " + t["mutation_line"].format(values=values))
     review = figures["review"]
-    lines.append("- " + t["review_line"].format(low=review["low_confidence"], hints=review["review_hints"]))
+    lines.append("- " + t["review_line"].format(hints=review["review_hints"], defaults=review["without_answer"]))
     return lines + [""]
 
 
@@ -416,8 +463,8 @@ def _area_intro(area: dict, t: dict, heading: str) -> tuple[list[str], dict | No
     return lines, report
 
 
-def _security(area: dict, t: dict) -> list[str]:
-    lines, report = _area_intro(area, t, t["security"])
+def _security(audit: dict, t: dict) -> list[str]:
+    lines, report = _area_intro(audit["areas"]["security"], t, t["security"])
     if report is None:
         return lines
     entries = report.get("entries", [])
@@ -425,19 +472,63 @@ def _security(area: dict, t: dict) -> list[str]:
     other = [entry for entry in entries if entry["label"] != "REAL"]
     lines += [f"### {t['real_findings']} ({_finding_count(real)})", ""]
     if real:
-        lines += table([t["id"], t["severity"], t["findings"], t["title_col"], t["location"], t["recommendation"]],
+        lines += table([t["id"], t["severity"], t["findings"], t["title_col"], t["location"], t["reason"],
+                        t["recommendation"]],
                        [[entry["entry_id"], entry.get("severity"), entry.get("count") or 1, entry.get("title"),
-                         security_where(entry, t), entry.get("recommendation")] for entry in real])
+                         security_where(entry, t), _security_reason(entry, t), entry.get("recommendation")]
+                        for entry in real])
         lines.append("")
         lines += _security_locations(real, t["locations_of_real_groups"], t)
     if other:
         filtered = table([t["id"], t["label"], t["findings"], t["title_col"], t["location"], t["reason"]],
                          [[entry["entry_id"], entry["label"], entry.get("count") or 1, entry.get("title"),
-                           security_where(entry, t), entry.get("reason")] for entry in other])
+                           security_where(entry, t), _security_reason(entry, t)] for entry in other])
         lines += details(f"{t['filtered']} ({_finding_count(other)})",
                          filtered + [""] + _security_locations(other, t["locations_of_filtered_groups"], t))
         lines.append("")
-    return lines
+    return lines + _prefiltered(report.get("prefiltered") or {}, audit, t)
+
+
+def _security_reason(entry: dict, t: dict) -> str | None:
+    """The reason of an entry; that of a group belongs to one of its findings, so its location comes first."""
+    lead = next((finding for finding in entry.get("findings") or []
+                 if entry.get("texts_from") in (finding.get("source_ids") or [])[:1]), None)
+    if lead is None or not entry.get("reason"):
+        return entry.get("reason")
+    return t["example_of_group"].format(location=location(lead), reason=entry["reason"])
+
+
+def _prefiltered(prefiltered: dict, audit: dict, t: dict) -> list[str]:
+    """The findings the pre-filter dropped: one line per rule or package, and every finding as a list below."""
+    if not prefiltered.get("count"):
+        return []
+    rows, lists = [], []
+    for group in prefiltered["groups"]:
+        findings, count = group["findings"], group["count"]
+        subject = group.get("package") or f"{', '.join(group['tools'])} / {', '.join(group.get('rules') or [])}"
+        first = _prefiltered_place(findings[0])
+        values = [finding["probability"] for finding in findings if finding["probability"] is not None]
+        span = f"{min(values):.2f}" + (f"–{max(values):.2f}" if min(values) != max(values) else "") if values else None
+        rows.append([subject, group.get("severity"), count,
+                     f"{first} (+{count - 1} {t['more']})" if count > 1 else first, span])
+        if count > 1:
+            files = locations_by_file([finding["location"] for finding in findings if finding.get("location")])
+            listed = [location_line(file) for file in files] or [f"- {_prefiltered_place(finding)} ({finding['id']})"
+                                                                 for finding in findings]
+            lists += details(t["prefiltered_findings"].format(subject=subject, count=count,
+                                                              findings_word=t["finding_words"][1]), listed) + [""]
+    intro = t["prefiltered_intro"].format(
+        model=(audit["models"].get("prefilter") or {}).get("name", "?"),
+        probability=(audit["method"].get("prefilter") or {}).get("min_probability", "?"))
+    overview = table([t["rule_package"], t["severity"], t["findings"], t["where"], t["probability"]], rows)
+    return details(f"{t['prefiltered']} ({prefiltered['count']})", [intro, "", *overview, "", *lists]) + [""]
+
+
+def _prefiltered_place(finding: dict) -> str:
+    place = finding.get("location") or {}
+    if place.get("file"):
+        return f"{place['file']}:{place['line']}" if place.get("line") else place["file"]
+    return str(finding.get("version") or finding["id"])
 
 
 def _finding_count(entries: list[dict]) -> int:
@@ -498,10 +589,10 @@ def _code_quality(area: dict, t: dict) -> list[str]:
     lines += [f"### {t['real_groups']} ({len(real)})", ""]
     if real:
         lines += table([t["id"], t["severity"], t["tool_rule"], t["scope"], t["findings"], t["where"], t["title_col"],
-                        t["recommendation"]],
+                        t["reason"], t["recommendation"]],
                        [[group["group_id"], group.get("severity"), tool_rule(group), group.get("scope"),
-                         group.get("count"), where(group, t), group.get("title"), group.get("recommendation")]
-                        for group in real])
+                         group.get("count"), where(group, t), group.get("title"), group.get("reason"),
+                         group.get("recommendation")] for group in real])
         lines.append("")
         listed = [group for group in real if group.get("locations")]
         if listed:
@@ -586,17 +677,17 @@ def _test_quality(area: dict, t: dict) -> list[str]:
             continue
         shown |= {entry["entry_id"] for entry in chosen}
         lines += [f"### {t[heading]} ({len(chosen)})", ""]
-        lines += table([t["id"], t["file"] if kind != "failed_tests" else t["suite"], t["title_col"],
+        lines += table([t["id"], t["file"] if kind != "failed_tests" else t["suite"], t["title_col"], t["reason"],
                         t["recommendation"]],
-                       [[entry["entry_id"], _test_location(entry), entry.get("title"), entry.get("recommendation")]
-                        for entry in chosen])
+                       [[entry["entry_id"], _test_location(entry), entry.get("title"), entry.get("reason"),
+                         entry.get("recommendation")] for entry in chosen])
         lines.append("")
     other = [entry for entry in entries if entry["entry_id"] not in shown]
     if other:
         lines += details(f"{t['other_entries']} ({len(other)})",
                          table([t["id"], t["label"], t["file"], t["title_col"], t["reason"]],
                                [[entry["entry_id"], entry["label"], _test_location(entry), entry.get("title"),
-                                 entry.get("reason") or entry.get("recommendation")] for entry in other]))
+                                 entry.get("reason")] for entry in other]))
         lines.append("")
     return lines
 
@@ -608,22 +699,24 @@ def _test_location(entry: dict) -> str:
     return str(entry.get("suite") or "–")
 
 
+def _review_location(finding: dict) -> str:
+    """Where a decision to review is: a location or package (security), the first location (code quality), a file
+    or suite (tests)."""
+    if finding.get("sample_locations"):
+        return location({"locations": finding["sample_locations"]})
+    return _test_location(finding) if finding.get("kind") else location(finding)
+
+
 def _review(audit: dict, t: dict) -> list[str]:
     lines = [f"## {t['review']}", ""]
     review = audit["review"]
     if not review:
         return lines + [t["no_review"], ""]
-    lines += table([t["area"], t["id"], t["label"], t["confidence"], t["title_col"], t["hint"]],
-                   [[TEXTS[audit["language"]][entry["area"]].split(". ", 1)[-1], entry["id"], entry["label"],
-                     _review_confidence(entry, t), entry.get("title"), entry.get("review_hint")] for entry in review])
+    lines += table([t["area"], t["id"], t["label"], t["title_col"], t["where"], t["hint"]],
+                   [[t[entry["area"]].split(". ", 1)[-1], entry["id"], entry["label"], entry.get("title"),
+                     entry["location"], t["no_answer"] if entry["without_answer"] else entry.get("review_hint")]
+                    for entry in review])
     return lines + [""]
-
-
-def _review_confidence(entry: dict, t: dict) -> str:
-    if entry.get("count"):  # a security group: how many of its findings were decided with low confidence
-        return f"{entry['low_confidence_decisions']} / {entry['count']} {t['low_confidence']}"
-    return ((f"{entry['confidence']:.2f}" if isinstance(entry["confidence"], (int, float)) else "–")
-            + (f" ({t['low_confidence']})" if entry["low_confidence"] else ""))
 
 
 def _threat_model(data: dict, t: dict) -> list[str]:
@@ -675,22 +768,27 @@ def _method(audit: dict, t: dict) -> list[str]:
         lines.append(f"- {name}: {', '.join(dict.fromkeys(tools)) or '–'}")
     models = audit.get("models", {})
     method = audit.get("method", {})
-    for role in ("decision", "report"):
+    for role in MODEL_ROLES:
         if role in models:
             settings = method.get(role) or {}
             options = ", ".join(f"{key} {value}" for key, value in settings.items()
-                                if key != "model" and value is not None)
+                                if key not in ("model", "enabled") and value is not None)
             digest = (models[role].get("digest") or "").split(":")[-1][:12]
             lines.append(f"- {t['models']} ({t[role + '_model']}): {models[role]['name']}"
                          + (f" ({digest})" if digest else "") + (f"; {options}" if options else ""))
-    if "report" in models:
-        for area, overrides in (method.get("report_overrides") or {}).items():
+    if "reasoning" in models:
+        for area, overrides in (method.get("reasoning_overrides") or {}).items():
             options = ", ".join(f"{key} {value}" for key, value in overrides.items())
-            lines.append(f"- {t['models']} ({t['report_model']}, {t[area].split('. ', 1)[-1]}): {options}")
-    reused = method.get("decisions_reused") or {}
-    for started in dict.fromkeys(reused.values()):
-        areas = ", ".join(t[area].split(". ", 1)[-1] for area in AREAS if reused.get(area) == started)
-        lines.append(f"- {t['decisions_reused'].format(areas=areas, started=started)}")
+            lines.append(f"- {t['models']} ({t['reasoning_model']}, {t[area].split('. ', 1)[-1]}): {options}")
+    prefilter = method.get("prefilter")
+    if prefilter and audit["areas"]["security"]["report"] is not None:
+        lines.append("- " + (t["prefilter_off"] if not prefilter.get("enabled")
+                             else t["prefilter_line"].format(probability=prefilter.get("min_probability"))
+                             if method.get("prefilter_ran") else t["prefilter_skipped"]))
+    requests = method.get("requests") or {}
+    if requests.get("reused_requests"):
+        lines.append("- " + t["requests_reused"].format(reused=requests["reused_requests"],
+                                                         requests=requests["requests"]))
     lines += _excerpt(method.get("input") or {}, audit, t)
     lines += _threat_model(audit.get("threat_model") or {}, t)
     lines.append(f"- {t['method_labels']}")
@@ -707,6 +805,12 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(args[0]).expanduser().resolve()
     if not (run_dir / STEP_DIR / "summary.json").is_file():
         print(f"{run_dir} has no {STEP_DIR}/summary.json: step 6 did not run there.")
+        return 1
+    settings = read_json(run_dir / STEP_DIR / "summary.json", {}).get("settings")
+    if settings and "reasoning" not in settings:
+        print(f"{run_dir} was evaluated by an earlier version of the tool, whose reports have another format; its "
+              "audit stays as it is. Evaluate the run again with `code-analysis --evaluate` (that replaces its "
+              "step 6 results; copy the folder first to keep them).")
         return 1
     print(write_audit(run_dir))
     return 0

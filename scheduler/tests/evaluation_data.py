@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
-from scheduler.evaluation.config import DecisionConfig, ReportConfig, load_config
+from scheduler.evaluation.config import PrefilterConfig, ReasoningConfig, load_config
 from scheduler.evaluation.ollama import OllamaClient, OllamaError
 
 from conftest import REPOSITORY
 
 # The models of the repository's code-analysis.toml, so the tests do not depend on which ones are configured.
 _CONFIG = load_config(REPOSITORY / "code-analysis.toml")
-DECISION_MODEL = _CONFIG.decision.model
-REPORT_MODEL = _CONFIG.report.model
+PREFILTER_MODEL = _CONFIG.prefilter.model
+REASONING_MODEL = _CONFIG.reasoning.model
 # Installed in the fake Ollama: those models, and the defaults for test configurations without [llm.*] model.
-INSTALLED = tuple(dict.fromkeys((DECISION_MODEL, REPORT_MODEL, DecisionConfig.model, ReportConfig.model)))
+INSTALLED = tuple(dict.fromkeys((PREFILTER_MODEL, REASONING_MODEL, PrefilterConfig.model, ReasoningConfig.model)))
 
 PATCH = """diff --git a/src/util.js b/src/util.js
 index 1111111..2222222 100644
@@ -77,7 +76,7 @@ QUALITY_FINDINGS = [
 
 
 # Security findings that the report groups (S-0004 to S-0008, D-0004 to D-0006): one rule in src/ and tests/
-# (the fake labels tests/ NOISE with low confidence), a single REAL error, and three advisories of one package.
+# (the fake decides tests/ NOISE with a review hint), a single REAL error, and three advisories of one package.
 TYPO = {"tool": "opengrep", "ruleset": "opengrep-rules", "rule": "c.raptor-typos", "severity": "note",
         "tool_severity": "INFO", "message": "Possible typo", "category": "security"}
 SECURITY_GROUP_FINDINGS = [
@@ -216,8 +215,14 @@ def make_run(tmp_path: Path, *, steps: tuple[int, ...] = (2, 3, 4, 5)) -> Path:
     return run
 
 
+def items_in(text: str) -> list[dict]:
+    """The items of a request: each `{{ITEM}}` is one line of JSON."""
+    return [json.loads(line) for line in text.splitlines() if line.startswith('{"id": "')]
+
+
 class FakeOllama:
-    """Answers /v1/systemone and /api/chat like Ollama; records which models are loaded at the same time."""
+    """Answers /v1/systemone (pre-filter) and /api/chat (decisions, summaries) like Ollama; records which models
+    are loaded at the same time."""
 
     def __init__(self, installed: tuple[str, ...] = INSTALLED):
         self.installed = list(installed)
@@ -225,9 +230,15 @@ class FakeOllama:
         self.most_loaded = 0
         self.requests: list[tuple[str, dict]] = []
         self.fail: set[str] = set()  # endpoints that answer with HTTP 500
-        self.low_confidence: tuple[str, ...] = ("tests/",)  # questions mentioning this get confidence 0.4
-        self.noise: tuple[str, ...] = ("tests/",)  # questions mentioning this get the label NOISE if possible
-        self.drop_ids: set[str] = set()  # entry ids left out of the answers
+        # Pre-filter: the probability of NOISE for findings that mention a text; all others get 0.1.
+        self.prefilter_noise: dict[str, float] = {}
+        # Decisions: findings that mention one of these texts get NOISE, if it is a label, and a review hint.
+        self.noise: tuple[str, ...] = ("tests/",)
+        self.review: tuple[str, ...] = ("tests/",)
+        self.labels: dict[str, str] = {}  # the label of an id, before all other rules
+        self.changes: dict[str, dict] = {}  # fields of a decision to overwrite, by id
+        self.drop_ids: set[str] = set()  # ids left out of the answers
+        self.stop_after: int | None = None  # decisions until Ollama fails, e.g. because it was stopped
         self.empty_summary = False
 
     def _load(self, model: str) -> None:
@@ -237,7 +248,8 @@ class FakeOllama:
 
     def post(self, endpoint: str, body: dict, timeout: float) -> dict:
         self.requests.append((endpoint, body))
-        if endpoint in self.fail:
+        if endpoint in self.fail or (endpoint == "/api/chat" and self.stop_after is not None
+                                     and self.stop_after <= 0):
             raise OllamaError(f"{endpoint}: HTTP 500: llama runner process has terminated", 500)
         if endpoint == "/api/generate" and body.get("keep_alive") == 0:
             if body["model"] in self.loaded:
@@ -245,39 +257,31 @@ class FakeOllama:
             return {"done": True}
         self._load(body["model"])
         if endpoint == "/v1/systemone":
-            return self._decide(body)
+            return self._prefilter(body)
         if endpoint == "/api/chat":
             return self._chat(body)
         raise OllamaError(f"{endpoint}: HTTP 404", 404)
 
-    def _decide(self, body: dict) -> dict:
+    def _prefilter(self, body: dict) -> dict:
         answers = {}
         for question_id, question in body["questions"].items():
-            labels = list(question["criteria"])
-            text = question["instructions"]
-            label = "NOISE" if "NOISE" in labels and any(mark in text for mark in self.noise) else labels[0]
-            confidence = 0.4 if any(mark in text for mark in self.low_confidence) else 0.9
-            answers[question_id] = {"choice": label, "confidence": confidence,
-                                    "probabilities": {name: (confidence if name == label else
-                                                             round((1 - confidence) / (len(labels) - 1), 4))
-                                                      for name in labels}}
+            assert list(question["criteria"]) == ["RELEVANT", "NOISE"]
+            noise = max([value for mark, value in self.prefilter_noise.items() if mark in question["instructions"]],
+                        default=0.1)
+            answers[question_id] = {"choice": "NOISE" if noise > 0.5 else "RELEVANT",
+                                    "confidence": round(max(noise, 1 - noise), 4),
+                                    "probabilities": {"RELEVANT": round(1 - noise, 4), "NOISE": noise}}
         return {"answers": answers, "usage": {"input_tokens": 100 * len(answers)}}
 
     def _chat(self, body: dict) -> dict:
         user = body["messages"][1]["content"]
         properties = body["format"]["properties"]
-        if "entries" in properties:
-            shown = re.findall(r'"id": "([A-Z]-\d+)",\s*"label": "([A-Z_]+)"', user)
-            entries = []
-            for entry_id, label in shown:
-                if entry_id in self.drop_ids:
-                    continue
-                action = label in ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
-                entries.append({"id": entry_id, "title": f"Title of {entry_id}",
-                                "description": f"Description of {entry_id}." if action else "",
-                                "recommendation": f"Fix {entry_id}." if action else "",
-                                "reason": "" if action else f"Reason for {entry_id}.", "review_hint": ""})
-            content = json.dumps({"entries": entries})
+        if "decisions" in properties:
+            if self.stop_after is not None:
+                self.stop_after -= 1
+            labels = properties["decisions"]["items"]["properties"]["label"]["enum"]
+            content = json.dumps({"decisions": [self._decision(item, labels) for item in items_in(user)
+                                                if item["id"] not in self.drop_ids]})
         else:
             answer = {name: (["indentation"] if spec.get("type") == "array" else f"{name} text.")
                       for name, spec in properties.items()}
@@ -286,6 +290,16 @@ class FakeOllama:
             content = json.dumps(answer)
         return {"message": {"role": "assistant", "content": content, "thinking": "..."},
                 "prompt_eval_count": len(user) // 3, "eval_count": len(content) // 3, "done_reason": "stop"}
+
+    def _decision(self, item: dict, labels: list[str]) -> dict:
+        item_id, text = item["id"], json.dumps(item)
+        noise = "NOISE" in labels and any(mark in text for mark in self.noise)
+        label = self.labels.get(item_id) or ("NOISE" if noise else labels[0])
+        action = label in ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
+        hint = f"Check {item_id}." if any(mark in text for mark in self.review) else ""
+        return {"id": item_id, "reason": f"Reason for {item_id}.", "label": label, "title": f"Title of {item_id}",
+                "recommendation": f"Fix {item_id}." if action else "", "review_hint": hint} \
+            | self.changes.get(item_id, {})
 
 
 class FakeClient(OllamaClient):

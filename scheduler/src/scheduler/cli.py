@@ -3,8 +3,8 @@
 run the static code analysis (step 3), check the dependencies (step 4) and the tests (step 5),
 evaluate the results with local LLMs and write the audit (step 6).
 
-`--evaluate <run folder>` runs only step 6 on the results of an earlier run; with `--resume`, it reuses the
-decisions of that run's earlier evaluation and writes only the reports again."""
+`--evaluate <run folder>` runs only step 6 on the results of an earlier run; with `--resume`, it goes on with that
+run's earlier evaluation: a request that is exactly the same as an earlier one is not asked again."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from scheduler.evaluation.config import ConfigError as LlmConfigError
 from scheduler.evaluation.config import load_config as load_llm_config
 from scheduler.evaluation.items import project_of, read_json
 from scheduler.evaluation.ollama import model_key
+from scheduler.evaluation.resume import of_earlier_version
 from scheduler.evaluation.run import AREA_NAMES, plural
 from scheduler.evaluation.run import STEP_DIR as EVALUATION_STEP_DIR
 from scheduler.linting import LintingResult, Status, run_linting
@@ -52,7 +53,7 @@ EXIT_DEPENDENCIES_INCOMPLETE = 7
 # or the tests of a suite could not be run.
 EXIT_TESTS_INCOMPLETE = 8
 # Step 6 could not run completely: code-analysis.toml ([llm]) invalid, Ollama unreachable or
-# a model missing, or an area got no labels or texts from the models.
+# a model missing, or findings without a valid decision or an area without its summary.
 EXIT_EVALUATION_INCOMPLETE = 9
 # No confirmed threat model of the project, and none could be made: no terminal to answer the questions,
 # aborted by the user, OUTPUT_DIR missing, or no draft from the reasoning model.
@@ -74,8 +75,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--resume", action="store_true",
-        help="with --evaluate: reuse the decisions of the run's earlier evaluation (same decision model, settings "
-             "and questions) and write only the reports again, e.g. with another reasoning model",
+        help="with --evaluate: go on with the run's earlier evaluation, e.g. after it stopped. Requests that are "
+             "exactly the same (model, settings, prompt, finding) are answered from its log, all others are asked",
     )
     args = parser.parse_args(argv)
     if args.evaluate is not None and (args.path is not None or args.check_only):
@@ -165,17 +166,22 @@ def _run(path_arg: str | None, settings: Settings, *, check_only: bool = False) 
 
 def _evaluate_only(raw: str, settings: Settings, *, resume: bool = False) -> int:
     print("Code-Analysis-Tool – step 6 on the results of an earlier run"
-          + (", reusing its decisions where possible (--resume)" if resume else "") + "\n")
+          + (", going on with its earlier evaluation (--resume)" if resume else "") + "\n")
     print(describe_ollama(check_ollama(settings.ollama_base_url), required_models(settings)))
     try:
         run_dir = resolve_run_folder(raw, settings)
     except PathError as exc:
         print(f"Error: {exc}")
         return EXIT_INVALID_INPUT
+    if resume and of_earlier_version(run_dir / EVALUATION_STEP_DIR):  # before anything in the run folder changes
+        print("Error: this run was evaluated by an earlier version of the tool, when the decision model made the "
+              "decisions; --resume cannot go on with it.\nEvaluate it again without --resume. That replaces its "
+              f"{EVALUATION_STEP_DIR} folder and its audit; copy the run folder first to keep them.")
+        return EXIT_INVALID_INPUT
     print("\nThreat model – what an attacker controls and what is shipped (used by step 6) ...\n")
     project = project_of(run_dir)
     project = project if project is not None and project.is_dir() else None
-    try:  # the project's current threat model; a changed one makes --resume label security again
+    try:  # the project's current threat model; with a changed one, --resume asks for the security area again
         threat_model = ensure_threat_model(project, settings, folder=run_dir.parent, interactive=_interactive(),
                                            facts=project_facts(read_json(run_dir / "run.json", {}), project))
     except ThreatModelError as exc:
@@ -210,12 +216,13 @@ def prompt_for_project(settings: Settings) -> Path | None:
 
 
 def required_models(settings: Settings) -> tuple[str, ...]:
-    """The models step 6 needs ([llm.decision] and [llm.report]); none if [llm] is invalid (step 6 reports it)."""
+    """The models step 6 needs ([llm.prefilter], if it is on, and [llm.reasoning]); none if [llm] is invalid (step 6
+    reports it)."""
     try:
         config = load_llm_config(settings.config_file)
     except LlmConfigError:
         return ()
-    return (config.decision.model, config.report.model)
+    return tuple(config.models().values())
 
 
 def describe_ollama(status: OllamaStatus, required: Sequence[str] = ()) -> str:
@@ -441,13 +448,15 @@ def format_evaluation(result: EvaluationResult) -> str:
 
 
 def _describe_area(area: str, statistics: dict) -> str:
-    low = statistics.get("low_confidence", 0)
-    review = f"; {plural(low, 'decision', 'decisions')} with low confidence (see the review list)" if low else ""
+    flagged = statistics.get("review", 0)
+    review = f"; {plural(flagged, 'decision', 'decisions')} to review (see the audit's review list)" if flagged else ""
     if area == "security":
         labels = statistics.get("by_label", {})
         severity = ", ".join(f"{count} {name}" for name, count in statistics.get("real_by_severity", {}).items())
+        dropped = statistics.get("prefiltered", 0)
+        prefiltered = f"; {dropped} dropped by the pre-filter" if dropped else ""
         return (f"{labels.get('REAL', 0)} REAL of {statistics.get('input_findings', 0)} findings"
-                + (f" ({severity})" if severity else "") + review)
+                + (f" ({severity})" if severity else "") + prefiltered + review)
     if area == "code_quality":
         return (f"{statistics.get('groups_by_label', {}).get('REAL', 0)} REAL groups "
                 f"({statistics.get('findings_by_label', {}).get('REAL', 0)} findings) of "
@@ -460,4 +469,4 @@ def _describe_area(area: str, statistics: dict) -> str:
         if counts:
             parts.append(f"{plural(sum(counts.values()), singular, several)} ("
                          + ", ".join(f"{count} {name}" for name, count in counts.items()) + ")")
-    return ("; ".join(parts) or "nothing to label") + review
+    return ("; ".join(parts) or "nothing to decide") + review

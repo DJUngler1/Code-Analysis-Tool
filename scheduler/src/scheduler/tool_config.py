@@ -34,7 +34,7 @@ def read_config(path: Path | None) -> dict:
 
 
 def section(data: dict, path: Path | None, name: str) -> dict:
-    """The table `name` ("tests", "llm.report", ...); {} if absent."""
+    """The table `name` ("tests", "llm.reasoning", ...); {} if absent."""
     table: object = data
     for key in name.split("."):
         table = table.get(key, {}) if isinstance(table, dict) else None

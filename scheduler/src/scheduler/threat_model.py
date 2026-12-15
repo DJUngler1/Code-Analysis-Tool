@@ -15,7 +15,7 @@ step 6 with --evaluate), in this order:
 If there is none, [llm.threat_model] create decides how it is made:
 - "manual" (the default): the tool writes a template with a hint per section; the user writes the threat
   model and confirms it. No model is involved.
-- "generate": the user answers three questions. The reasoning model of [llm.report] writes a draft from the
+- "generate": the user answers three questions. The reasoning model ([llm.reasoning]) writes a draft from the
   answers, the facts of step 1 and the project's README, SECURITY.md and docs/ (prompt threat_model.md,
   request and answer in threat-model-request.json). The user reads the draft, corrects it in an editor and
   confirms it in the terminal. The model does not see the code: on the OWASP Benchmark its draft named
@@ -40,11 +40,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scheduler.config import Settings
-from scheduler.evaluation.config import ConfigError, LlmConfig, ReportConfig, load_config
+from scheduler.evaluation.config import ConfigError, LlmConfig, ReasoningConfig, load_config
+from scheduler.evaluation.decide import ask as ask_model
 from scheduler.evaluation.items import path_scope
-from scheduler.evaluation.ollama import Exchange, OllamaClient, OllamaError
+from scheduler.evaluation.ollama import Exchange, OllamaClient, OllamaError, answer_json
 from scheduler.evaluation.prompts import read_prompt, render, sections
-from scheduler.evaluation.report import parse_json
 from scheduler.evaluation.threat import FILE, INFO, clean
 
 PROJECT_FILE = Path(".code-analysis") / FILE
@@ -276,32 +276,31 @@ class _Session:
         self.out("No confirmed threat model for this project yet. Please answer three questions. End an answer "
                  "with an empty line; an empty answer leaves the question to the documentation.")
         answers = {key: self._answer(question) for key, question in QUESTIONS}
-        report = self.config.report
+        reasoning = self.config.reasoning
         prompt = _prompt()
         name = self.project.name if self.project else self.folder.name
         facts = json.dumps(self.facts, ensure_ascii=False, indent=1)
         answers_text = "\n".join(f"{question}\n{answers[key]}" for key, question in QUESTIONS)
         without_docs = render(prompt["Request"], ANSWERS=answers_text, PROJECT_FACTS=facts, PROJECT_DOCS="")
         budget = min(self.config.threat_model.docs_kib * 1024,
-                     int((report.num_ctx - report.num_predict) * report.chars_per_token)
-                     - len(prompt["System"]) - len(without_docs) - PROMPT_RESERVE)
+                     reasoning.input_chars() - len(prompt["System"]) - len(without_docs) - PROMPT_RESERVE)
         docs, documentation, left_out = collect_docs(self.project, max(0, budget)) if self.project else ("", [], 0)
-        self.out(f"\nWriting a draft with {report.model} from your answers and {len(documentation)} files of "
+        self.out(f"\nWriting a draft with {reasoning.model} from your answers and {len(documentation)} files of "
                  f"documentation{f' ({left_out} more left out: too long)' if left_out else ''} ...")
         user = render(prompt["Request"], ANSWERS=answers_text, PROJECT_FACTS=facts,
                       PROJECT_DOCS=docs or "(no documentation found)")
-        answer, exchange = self._ask_model(report, prompt["System"], user)
+        answer, exchange = self._ask_model(reasoning, prompt["System"], user)
         self.folder.mkdir(parents=True, exist_ok=True)
         path = self.folder / FILE
         if path.is_file():  # a regenerated draft replaces the file; the previous one is kept once
             shutil.copyfile(path, path.with_name(FILE + ".previous"))
-        path.write_text(render_markdown(name, answer, report.model, documentation), encoding="utf-8")
+        path.write_text(render_markdown(name, answer, reasoning.model, documentation), encoding="utf-8")
         _write_json(self.folder / REQUEST_LOG, {"endpoint": exchange.endpoint, "attempts": exchange.attempts,
                                                 "duration_seconds": exchange.duration_seconds,
                                                 "request": exchange.request, "response": exchange.response})
         info = {"status": DRAFT, "created": self.now().isoformat(timespec="seconds"), "answers": answers,
                 "documentation": documentation, "documentation_left_out": left_out,
-                "model": {"name": report.model, "think": report.think, "options": report.options()}}
+                "model": {"name": reasoning.model, "think": reasoning.think, "options": reasoning.options()}}
         _write_json(self.folder / INFO, info)
         return info
 
@@ -360,19 +359,16 @@ class _Session:
         except EOFError as exc:
             raise ThreatModelError("no more input: the threat model was not confirmed.") from exc
 
-    def _ask_model(self, report: ReportConfig, system: str, user: str) -> tuple[dict, Exchange]:
+    def _ask_model(self, reasoning: ReasoningConfig, system: str, user: str) -> tuple[dict, Exchange]:
         """The draft as JSON; an answer that is not valid is asked again with another seed, `retries` times."""
         error = "no valid answer"
         try:
-            for attempt in range(report.retries + 1):
-                exchange = self.client.chat(report.model, system, user, SCHEMA,
-                                            options=report.options() | {"seed": report.seed + attempt},
-                                            think=report.think, retries=report.retries,
-                                            timeout=report.timeout_seconds, keep_alive=report.keep_alive)
+            for attempt in range(reasoning.retries + 1):
+                exchange = ask_model(self.client, reasoning, system, user, SCHEMA, attempt)
                 if exchange.response is None:
                     error = exchange.error or "no answer"
                     break  # the request itself failed after its repetitions
-                answer = parse_json(str((exchange.response.get("message") or {}).get("content") or ""))
+                answer = answer_json(exchange)
                 if _valid(answer):
                     assert answer is not None
                     return answer, exchange
@@ -380,10 +376,10 @@ class _Session:
             error = str(exc)
         finally:  # the tools of steps 2 to 5 need the memory
             try:
-                self.client.unload(report.model)
+                self.client.unload(reasoning.model)
             except OllamaError:
                 pass
-        raise ThreatModelError(f"the reasoning model {report.model} wrote no valid draft ({error}). Check that "
+        raise ThreatModelError(f"the reasoning model {reasoning.model} wrote no valid draft ({error}). Check that "
                                "Ollama runs and the model supports structured output (GGUF, not MLX).")
 
 
