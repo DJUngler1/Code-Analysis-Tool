@@ -8,10 +8,16 @@ Deviations from IRIS:
   every API and gives no reason.
 - One language per request; owners are written as the extraction gives them (types, module paths, or
   the call whose return value the receiver is).
+- The section "Not shipped" of the run's threat model and, per API, the folders it is called in: an
+  API only called in parts that are not shipped is not relevant (since 2026-12-18, the user's
+  decision). IRIS has no threat model.
 
 Sent: `## Context` as the system message, with the labels of `## Labels` and the instructions of
 `## Answer`; `## Question` as the user message. Placeholders: {{LANGUAGE}}, {{LABELS}}, {{ANSWER}},
-{{CWE_ID}}, {{CWE_TITLE}}, {{CWE_DESCRIPTION}}, {{EXAMPLES}}, {{APIS}}.
+{{CWE_ID}}, {{CWE_TITLE}}, {{CWE_DESCRIPTION}}, {{EXAMPLES}}, {{APIS}}, {{NOT_SHIPPED}} (the section
+"Not shipped" of the run's threat model, with a line that says so; a threat model without that
+section is given whole, shortened to [llm.threat_model] context_chars; without a threat model: "No
+threat model was provided for this run: treat every folder as shipped.").
 
 ## Context
 
@@ -28,9 +34,12 @@ itself.
 
 {{ANSWER}}
 
-If the API is in a part that the threat model bellow names as not shipped it is not relevant.
+Each API also lists the folders it is called in, most calls first. If all of them are in parts that are
+not shipped according to the following list with project parts that are not shipped, the API is not relevant:
+leave it out. "(+N more)" means N further folders that are not shown: then the API may be called in a
+shipped part.
 
-{{THREAT_MODEL}}
+{{NOT_SHIPPED}}
 
 ## Question
 
@@ -42,7 +51,7 @@ Some example APIs in {{LANGUAGE}} and their labels for this vulnerability class:
 Among the following APIs, assuming that the arguments passed to them are malicious, which are potential
 sources, sinks or sanitizers for {{CWE_TITLE}} (CWE-{{CWE_ID}})?
 
-id,owner,method,arguments
+id,owner,method,arguments,called in
 {{APIS}}
 
 ## Labels

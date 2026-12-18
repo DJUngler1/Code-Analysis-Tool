@@ -25,6 +25,7 @@ from scheduler.evaluation.config import ConfigError as LlmConfigError
 from scheduler.evaluation.config import load_config as load_llm_config
 from scheduler.evaluation.ollama import Exchange, OllamaClient, OllamaError, model_key
 from scheduler.evaluation.prompts import PromptError
+from scheduler.evaluation.threat import run_threat_model
 from scheduler.linting.docker import DockerError
 from scheduler.linting.model import Status
 from scheduler.static_analysis import opengrep
@@ -34,7 +35,7 @@ from scheduler.taint import rules as taint_rules
 from scheduler.taint.apis import MODULES, ExtractionError, extract
 from scheduler.taint.apis.core import write_json
 from scheduler.taint.config import TaintConfigError, cwe_specs, load_config
-from scheduler.taint.specify import specify
+from scheduler.taint.specify import NOT_SHIPPED_HEADING, not_shipped, specify
 
 TAINT_DIR = "taint"
 EXTRACTION = "api-extraction"
@@ -126,7 +127,8 @@ def _specify(ctx: AnalysisContext, config, apis: dict, specs_dir: Path):
         run.notes.append("no external API found")
         return run, []
     try:
-        reasoning = load_llm_config(ctx.settings.config_file).reasoning_for("taint")
+        llm = load_llm_config(ctx.settings.config_file)
+        reasoning = llm.reasoning_for("taint")
     except LlmConfigError as exc:
         run.status = Status.FAILED
         run.notes.append(str(exc))
@@ -152,7 +154,17 @@ def _specify(ctx: AnalysisContext, config, apis: dict, specs_dir: Path):
             run.notes.append(f"the reasoning model {reasoning.model} is not installed in Ollama "
                              f"(ollama pull {reasoning.model}); scanned with the rule sets only")
             return run, []
-        labels, stats = specify(client, reasoning, config, cwe_specs(), candidates, log, ctx.out)
+        # Of the run's confirmed threat model (copied before step 2) only the section "Not shipped", taken from the
+        # whole text: shortened to context_chars it could be cut off, as it is near the end.
+        threat_model, info = run_threat_model(ctx.step_dir.parent, 10**9)
+        text, given = not_shipped(threat_model, llm.threat_model.context_chars)
+        run.details["threat_model"] = {"given": given, "chars": len(text),
+                                       **{key: (info or {}).get(key) for key in ("source", "sha256")}}
+        if given == "none":
+            run.notes.append("no threat model in the run folder: every folder counts as shipped")
+        elif given == "whole":
+            run.notes.append(f'the threat model has no section "{NOT_SHIPPED_HEADING}": the model got all of it')
+        labels, stats = specify(client, reasoning, config, cwe_specs(), candidates, log, ctx.out, text)
         run.details["statistics"] = stats.to_json()
         if stats.failed_requests or stats.unlabelled_apis:
             run.status = Status.PARTIAL

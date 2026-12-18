@@ -3,7 +3,10 @@
 One request per language, CWE and batch of APIs ([taint] apis_per_request, 30
 as in IRIS for external APIs; fewer if they do not fit the context window).
 The answer names only the APIs that are a source, sink or sanitizer, with a
-reason; the others are none, which keeps the answers short. An answer that is
+reason; the others are none, which keeps the answers short. The system message
+has the section "Not shipped" of the run's threat model (not_shipped), and each
+API the folders it is called in: an API that is only called in parts that are not
+shipped is not relevant. An answer that is
 no valid JSON is asked again in halves, a single API with another seed, as the
 decisions of step 6 are (evaluation/decide.py). Every request and its answer
 goes to specs/requests/.
@@ -20,12 +23,16 @@ from scheduler.evaluation.config import ReasoningConfig
 from scheduler.evaluation.decide import ask, record_exchange
 from scheduler.evaluation.ollama import Exchange, OllamaClient, answer_json, clean_text
 from scheduler.evaluation.prompts import PromptError, render, sections
+from scheduler.threat_model import SECTIONS
 from scheduler.taint.apis.core import Api
 from scheduler.taint.config import CweSpec, TaintConfig
 
 LABELS = ("source", "sink", "sanitizer")
 EXAMPLE_LABELS = ("source", "sink", "sanitizer", "none")
 REASON_CHARS = 300
+FOLDERS_SHOWN = 3  # folders of an API in the request; the others are counted
+NOT_SHIPPED_HEADING = next(heading for key, heading, _ in SECTIONS if key == "not_shipped")
+NO_THREAT_MODEL = "No threat model was provided for this run: treat every folder as shipped."
 
 
 @dataclass(frozen=True)
@@ -113,9 +120,30 @@ def answer_schema(size: int) -> dict:
     }
 
 
-def system_message(prompt: TaintPrompt, language: str) -> str:
+def not_shipped(threat_model: str | None, limit: int) -> tuple[str, str]:
+    """What the model is told about the parts that are not shipped, and where it comes from: the section
+    "Not shipped" of the threat model ("section"), the whole threat model shortened to `limit` if it has no such
+    section, e.g. one the project wrote itself ("whole"), or that there is none ("none")."""
+    if not threat_model:
+        return NO_THREAT_MODEL, "none"
+    part = sections(threat_model).get(NOT_SHIPPED_HEADING, "").strip()
+    if part:
+        return f"Not shipped, according to the threat model of the project:\n{part}", "section"
+    shown = threat_model if len(threat_model) <= limit else threat_model[:limit].rstrip() + " …"
+    return f'The threat model of the project (it has no section "{NOT_SHIPPED_HEADING}"):\n{shown}', "whole"
+
+
+def system_message(prompt: TaintPrompt, language: str, not_shipped_text: str = NO_THREAT_MODEL) -> str:
     labels = "\n".join(f"- {label}: {text}" for label, text in prompt.labels.items())
-    return render(prompt.context, LANGUAGE=language, LABELS=labels, ANSWER=" ".join(prompt.answer.split()))
+    return render(prompt.context, LANGUAGE=language, LABELS=labels, ANSWER=" ".join(prompt.answer.split()),
+                  NOT_SHIPPED=not_shipped_text)
+
+
+def called_in(api: Api) -> str:
+    """The first FOLDERS_SHOWN folders of an API's calls, and how many more there are."""
+    shown = "; ".join(api.folders[:FOLDERS_SHOWN])
+    rest = len(api.folders) - FOLDERS_SHOWN
+    return f"{shown} (+{rest} more)" if rest > 0 else shown
 
 
 def user_message(prompt: TaintPrompt, cwe: CweSpec, language: str, batch: list[Api]) -> str:
@@ -124,7 +152,7 @@ def user_message(prompt: TaintPrompt, cwe: CweSpec, language: str, batch: list[A
     table = io.StringIO()
     writer = csv.writer(table, lineterminator="\n")
     for number, api in enumerate(batch, start=1):
-        writer.writerow([number, api.owner, api.method, api.arguments])
+        writer.writerow([number, api.owner, api.method, api.arguments, called_in(api)])
     return render(prompt.question, LANGUAGE=language, CWE_ID=cwe.id.removeprefix("CWE-"), CWE_TITLE=cwe.name,
                   CWE_DESCRIPTION=cwe.description,
                   EXAMPLES="\n".join(lines) or "(no examples for this language)", APIS=table.getvalue().rstrip())
@@ -134,10 +162,11 @@ class Specifier:
     """The requests of one language and CWE."""
 
     def __init__(self, client: OllamaClient, config: ReasoningConfig, prompt: TaintPrompt, cwe: CweSpec,
-                 language: str, stats: SpecificationStats, log: Callable[[Exchange], None]):
+                 language: str, stats: SpecificationStats, log: Callable[[Exchange], None],
+                 not_shipped_text: str = NO_THREAT_MODEL):
         self.client, self.config, self.prompt, self.cwe, self.language = client, config, prompt, cwe, language
         self.stats, self.log = stats, log
-        self.system = system_message(prompt, language)
+        self.system = system_message(prompt, language, not_shipped_text)
         self.labels: list[Label] = []
 
     def pack(self, apis: list[Api], per_request: int) -> list[list[Api]]:
@@ -148,7 +177,7 @@ class Specifier:
         current: list[Api] = []
         size = 0
         for api in apis:
-            length = len(api.owner) + len(api.method) + 12
+            length = len(api.owner) + len(api.method) + len(called_in(api)) + 16
             if current and (len(current) >= per_request or size + length > budget):
                 batches.append(current)
                 current, size = [], 0
@@ -224,8 +253,9 @@ def _sink_args(value: object, count: int) -> tuple[int | str, ...] | None:
 
 def specify(client: OllamaClient, config: ReasoningConfig, taint: TaintConfig, cwes: dict[str, CweSpec],
             apis: dict[str, list[Api]], log: Callable[[Exchange], None],
-            out: Callable[[str], None] = print) -> tuple[list[Label], SpecificationStats]:
-    """Label the APIs of every language for every CWE that applies to it."""
+            out: Callable[[str], None] = print, not_shipped_text: str = NO_THREAT_MODEL
+            ) -> tuple[list[Label], SpecificationStats]:
+    """Label the APIs of every language for every CWE that applies to it; `not_shipped_text` from not_shipped()."""
     prompt = load_prompt()
     stats = SpecificationStats()
     labels: list[Label] = []
@@ -234,7 +264,7 @@ def specify(client: OllamaClient, config: ReasoningConfig, taint: TaintConfig, c
             cwe = cwes[cwe_id]
             if language not in cwe.languages or not candidates:
                 continue
-            specifier = Specifier(client, config, prompt, cwe, language, stats, log)
+            specifier = Specifier(client, config, prompt, cwe, language, stats, log, not_shipped_text)
             batches = specifier.pack(candidates, taint.apis_per_request)
             out(f"  {'':<22}   taint specification: {language}, {cwe_id}: {len(candidates)} APIs, "
                 f"{len(batches)} requests")

@@ -13,6 +13,7 @@ from scheduler.config import Settings
 from scheduler.linting.docker import CommandResult
 from scheduler.linting.model import Status
 from scheduler.static_analysis import run_static_analysis
+from scheduler.taint.specify import NO_THREAT_MODEL
 from taint_data import MODEL, FakeTaintClient, FakeTaintOllama
 
 DATA = Path(__file__).parent / "data" / "taint" / "project"
@@ -109,6 +110,31 @@ def test_extraction_specification_rules_and_scan(make_project, tmp_path):
     assert [tool["tool"] for tool in step["tools"]] == ["api-extraction", "taint-specification", "opengrep"]
     assert (tmp_path / "run" / "step3-static-analysis" / "taint" / "specs" / "requests" / "001.json").is_file()
     assert (tmp_path / "run" / "step3-static-analysis" / "taint" / "apis" / "python" / "calls.csv").is_file()
+    # No threat model in the run folder: the model is told so, and the run says it.
+    assert all(NO_THREAT_MODEL in body["messages"][0]["content"] for body in fake.requests)
+    assert specification.details["threat_model"]["given"] == "none" and "no threat model" in specification.notes[0]
+
+
+@requires_git
+def test_the_threat_model_and_the_folders_reach_the_model(make_project, tmp_path):
+    from scheduler.threat_model import ThreatModel, copy_to_run
+
+    text = "# Threat model\n\n## Untrusted inputs (trust boundaries)\n\n- HTTP requests.\n\n## Not shipped\n\n- `tests/`"
+    copy_to_run(tmp_path / "run", ThreatModel(text, "results",
+                                              tmp_path / "run" / "threat-model.md", "2026-12-18T08:00:00", "abc123"))
+    fake = FakeTaintOllama(LABELS)
+    result, _ = analyse(project(make_project), tmp_path, fake)
+    specification = result.tool_runs[1]
+    assert specification.details["threat_model"]["sha256"] == "abc123" and not specification.notes
+    assert specification.details["threat_model"]["given"] == "section"
+    systems = [body["messages"][0]["content"] for body in fake.requests]
+    assert systems and all("threat model of the project:\n- `tests/`" in system for system in systems)
+    assert not any("HTTP requests" in system for system in systems)  # only the section "Not shipped"
+    rows = [line for body in fake.requests for line in body["messages"][1]["content"].splitlines()
+            if ",os,system,1," in line]
+    assert rows and all(row.endswith(",os,system,1,src/app") for row in rows)  # the folder of both calls
+    apis = (tmp_path / "run" / "step3-static-analysis" / "taint" / "apis" / "python" / "apis.csv").read_text()
+    assert apis.splitlines()[0] == "owner,method,arguments,calls,files,example,folders"
 
 
 @requires_git

@@ -56,8 +56,8 @@ For every call the tool records the file, line, kind (method, function, construc
 
 For every language and every CWE that applies to it (column "Languages" of the [selection](#cwe-selection)), the tool asks the reasoning model about the candidates in batches of 30. The prompt (`scheduler/src/scheduler/taint/prompts/taint_specification.md`) follows IRIS Listing 1 (p. 15):
 
-- **System message:** the task, the three labels and the answer format.
-- **User message:** the CWE's name and description (MITRE), few-shot examples for this language (one source, sink and, if there is one, sanitizer, and one API that is none of them; IRIS A.3, p. 15), and the APIs as CSV: `id,owner,method,arguments`.
+- **System message:** the task, the three labels, the answer format, and of the run's threat model (`threat-model.md` of the run folder, confirmed before step 2) only the section "Not shipped" (about 200 characters on the OWASP Benchmark instead of about 2,300 for the whole text). A threat model without this section (e.g. one the project wrote itself) is given whole, shortened to `[llm.threat_model] context_chars`; without a threat model the model is told to treat every folder as shipped. `summary.json` of step 3 records which case it was (`threat_model.given`: `section`, `whole`, `none`). An API whose calls are all in parts that are not shipped (tests, build scripts, …) is not relevant.
+- **User message:** the CWE's name and description (MITRE), few-shot examples for this language (one source, sink and, if there is one, sanitizer, and one API that is none of them; IRIS A.3, p. 15), and the APIs as CSV: `id,owner,method,arguments,called in`. "called in" lists the folders of the API's calls, most calls first, at most three and "(+N more)"; all of them are in `apis.csv` (column `folders`).
 - **Answer** (JSON schema in Ollama's `format`): `{"relevant": [{"id", "label", "sink_args", "reason"}]}`. Only the relevant APIs are named, each with a one-sentence reason; every API left out is none of the three. This keeps the answers short: most candidates are irrelevant.
 - **Invalid answers** (no JSON, unknown id or label, a sink argument the API does not have) are dropped entry by entry; an answer that is no JSON is asked again in two halves, down to a single API, which is asked again up to `retries` times and then counted as unlabelled.
 
@@ -73,6 +73,7 @@ For every language and every CWE that applies to it (column "Languages" of the [
 - One language per request; no internal APIs and no parameters of the project's own functions as sources (IRIS labels these too, with batches of 20, for libraries that others call, p. 14). OpenGrep follows the project's own code by itself, so internal sinks are not needed; and in applications, every parameter of a public function as a source would give many false positives.
 - **Sources apply to all CWEs of a language.** The model is asked per CWE, but a source is data an attacker controls whatever the CWE (a request parameter is a source for SQL injection as for XSS), so every rule of a language gets the sources labelled under any CWE. Sinks and sanitizers stay with their CWE. This makes the rules less dependent on the model naming the same source again in every batch; the model needs no more time for it, only OpenGrep checks more sources. Decided on 2026-12-18; to be revisited only if exactly this causes many false positives or noise in the evaluation.
 - IRIS checks the paths of the findings with the model afterwards (contextual analysis); in this tool step 6 does that.
+- **Threat model and folders** (since 2026-12-18, the user's decision): IRIS's prompt for external APIs (Listing 1) has no context of the project. Here the model gets the section "Not shipped" of the threat model and the folders of the calls, so that APIs used only in parts that are not shipped get no label and no rule. An API that is also called in a shipped folder stays relevant.
 
 **Few-shot examples** are in `cwes.toml`, per CWE and language (draft of 2026-12-18, to be reviewed). For CWEs that do not apply to a language (e.g. CWE-94 in Rust) there are none.
 
@@ -120,7 +121,7 @@ The four CWEs of IRIS (22, 78, 79, 94) are included. CWE-770 (allocation without
 |---|---|
 | `apis/extraction-rules.yaml`, `apis/opengrep-apis.json` | The extraction patterns and OpenGrep's matches |
 | `apis/<language>/calls.csv` | Every call with its resolution |
-| `apis/<language>/apis.csv` | The candidates: owner, method, arguments, calls, files, an example |
+| `apis/<language>/apis.csv` | The candidates: owner, method, arguments, calls, files, an example, the folders of the calls |
 | `apis/<language>/summary.json` | Calls, share with a type, resolutions, origins |
 | `specs/requests/NNN.json` | Every request and answer (prompt, answer, tokens, duration) |
 | `specs/labels.json` | The labels: language, CWE, API, label, sink arguments, reason, calls |

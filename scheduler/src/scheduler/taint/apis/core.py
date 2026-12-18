@@ -51,6 +51,9 @@ class Api:
     calls: int = 0
     files: int = 0
     example: str = ""  # file:line of the first call
+    # Folders of the calls, most calls first ("." for the project root): the model judges by them whether the API is
+    # only used in parts the threat model names as not shipped.
+    folders: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str, str, int]:
@@ -185,9 +188,18 @@ def apis(language: str, calls: Iterable[Call], *, excluded_owners: Iterable[str]
             continue
         grouped.setdefault((owner, call.method, call.arguments), []).append(call)
     result = [Api(language, owner, method, arguments, len(group), len({call.file for call in group}),
-                  f"{group[0].file}:{group[0].line}")
+                  f"{group[0].file}:{group[0].line}", folders_of(group))
               for (owner, method, arguments), group in grouped.items()]
     return sorted(result, key=lambda api: (-api.calls, api.owner, api.method, api.arguments))
+
+
+def folders_of(calls: list[Call]) -> tuple[str, ...]:
+    """The folders of the calls, most calls first, then by name."""
+    counts: dict[str, int] = {}
+    for call in calls:
+        folder = Path(call.file).parent.as_posix()
+        counts[folder] = counts.get(folder, 0) + 1
+    return tuple(sorted(counts, key=lambda folder: (-counts[folder], folder)))
 
 
 def summary(calls: list[Call], external: list[Api]) -> dict:
@@ -218,9 +230,10 @@ def write_calls(path: Path, calls: list[Call]) -> None:
 def write_apis(path: Path, external: list[Api]) -> None:
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["owner", "method", "arguments", "calls", "files", "example"])
+        writer.writerow(["owner", "method", "arguments", "calls", "files", "example", "folders"])
         for api in external:
-            writer.writerow([api.owner, api.method, api.arguments, api.calls, api.files, api.example])
+            writer.writerow([api.owner, api.method, api.arguments, api.calls, api.files, api.example,
+                             "; ".join(api.folders)])
 
 
 def write_json(path: Path, data: object) -> None:

@@ -11,7 +11,8 @@ from scheduler.evaluation.ollama import OllamaClient, OllamaError
 
 # The reasoning model of the repository's code-analysis.toml (the taint specification uses it).
 MODEL = load_config(Path(__file__).resolve().parents[2] / "code-analysis.toml").reasoning_for("taint").model
-ROW = re.compile(r"^(\d+),(.*),([^,]+),(\d+)$")
+# id,owner,method,arguments,called in
+ROW = re.compile(r"^(\d+),(.*),([^,]+),(\d+),([^,]*)$")
 
 
 class FakeTaintOllama:

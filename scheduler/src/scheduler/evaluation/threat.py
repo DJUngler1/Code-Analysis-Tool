@@ -1,7 +1,8 @@
 """Step 6: the threat model a run used, from <run folder>/threat-model.md (written by scheduler.threat_model).
 
-Only the security area uses it: the prompts of the pre-filter, the decisions and the report get it as
-{{THREAT_MODEL}}. The text is shortened to [llm.threat_model] context_chars, because the models read it with every
+In step 6 only the security area uses it: the prompts of the pre-filter, the decisions and the report get it as
+{{THREAT_MODEL}}. The taint specification of step 3 gets only its section "Not shipped"
+(scheduler/taint/specify.py). The text is shortened to [llm.threat_model] context_chars, because the models read it with every
 request. HTML comments (hints for the user in the draft) are left out.
 """
 

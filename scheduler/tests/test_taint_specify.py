@@ -5,7 +5,8 @@ from __future__ import annotations
 from scheduler.evaluation.config import ReasoningConfig
 from scheduler.taint.apis.core import Api
 from scheduler.taint.config import TaintConfig, cwe_specs
-from scheduler.taint.specify import answer_schema, load_prompt, specify, system_message, user_message
+from scheduler.taint.specify import (NO_THREAT_MODEL, answer_schema, called_in, load_prompt, not_shipped, specify,
+                                     system_message, user_message)
 from taint_data import FakeTaintClient, FakeTaintOllama
 
 CONFIG = ReasoningConfig(retries=1)
@@ -85,14 +86,59 @@ def test_prompt():
     assert set(prompt.labels) == {"source", "sink", "sanitizer"}
     system = system_message(prompt, "Java")
     assert "APIs of Java libraries" in system and "- sink: " in system and '{"relevant": [...]}' in system
+    assert system.endswith(NO_THREAT_MODEL)  # without a threat model the model is told so
+    assert "- tests/ is not shipped." in system_message(prompt, "Java", "- tests/ is not shipped.")
     cwe = cwe_specs()["CWE-89"]
-    user = user_message(prompt, cwe, "Java", [Api("Java", "java.sql.Statement", "executeQuery", 1)])
+    user = user_message(prompt, cwe, "Java", [Api("Java", "java.sql.Statement", "executeQuery", 1,
+                                                  folders=("src/main/java/app", "src/test/java/app"))])
     assert user.startswith("Improper Neutralization of Special Elements used in an SQL Command (CWE-89): ")
     assert "- sink: java.sql.Statement.executeQuery, argument 0" in user
-    assert user.endswith("id,owner,method,arguments\n1,java.sql.Statement,executeQuery,1")
+    assert user.endswith("id,owner,method,arguments,called in\n"
+                         "1,java.sql.Statement,executeQuery,1,src/main/java/app; src/test/java/app")
     assert "{{" not in system + user
     schema = answer_schema(30)
     assert schema["properties"]["relevant"]["items"]["properties"]["id"]["maximum"] == 30
+
+
+THREAT_MODEL = """# Threat model
+
+## Software and use
+
+A web application.
+
+## Untrusted inputs (trust boundaries)
+
+- HTTP requests.
+
+## Not shipped
+
+- src/test, the build scripts.
+
+## Assumptions to check
+
+- none"""
+
+
+def test_only_the_section_not_shipped_is_given():
+    text, given = not_shipped(THREAT_MODEL, 2500)
+    assert given == "section"
+    assert text == "Not shipped, according to the threat model of the project:\n- src/test, the build scripts."
+    assert "HTTP requests" not in text and "Assumptions" not in text
+
+
+def test_a_threat_model_without_the_section_is_given_whole_and_shortened():
+    own = "# Our threat model\n\nTests in tests/ are not shipped. " + "x" * 3000
+    text, given = not_shipped(own, 100)
+    assert given == "whole" and "Tests in tests/ are not shipped." in text and text.endswith(" …")
+    assert len(text) < 200
+    assert not_shipped(None, 2500) == (NO_THREAT_MODEL, "none")
+    assert not_shipped("# Threat model\n\n## Not shipped\n\n", 2500)[1] == "whole"  # empty section
+
+
+def test_called_in_names_three_folders_and_counts_the_others():
+    api = Api("Python", "os", "system", 1, folders=("app", "tests", "scripts", "tools", "."))
+    assert called_in(api) == "app; tests; scripts (+2 more)"
+    assert called_in(Api("Python", "os", "system", 1, folders=("app",))) == "app"
 
 
 def test_every_cwe_of_the_selection_is_described():
