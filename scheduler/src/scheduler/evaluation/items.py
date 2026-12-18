@@ -48,7 +48,7 @@ TEST_NAME_CHARS = 200  # each test name of a group of failed tests
 CI_FOLDERS = {".github", ".gitlab", ".circleci", ".buildkite", ".azure-pipelines"}
 SCRIPT_FOLDERS = {"scripts", "script", "tools", "tooling", "buildsrc"}
 _TEST_FOLDERS = {folder.lower() for folder in TEST_FOLDERS}
-_TEST_NAME = re.compile(r"(\.(test|spec|tests|specs)\.[^.]+$)|(^test_.*\.py$)|(_test\.(py|go|rs|c|cc|cpp)$)"
+_TEST_NAME = re.compile(r"(\.(test|spec|tests|specs)\.[^.]+$)|(^test_.*\.py$)|(_test\.(py|go|rs)$)"
                         r"|((tests?|spec)\.(java|kt|cs|scala|groovy)$)", re.IGNORECASE)
 _DECLARATION = re.compile(r"^\s*(export\s+|public\s+|protected\s+|private\s+|internal\s+|static\s+|abstract\s+"
                           r"|final\s+|async\s+|pub(\([^)]*\))?\s+|default\s+)*"

@@ -342,13 +342,13 @@ def test_incomplete_step_4_exits_with_7(monkeypatch, make_project, capsys, tmp_p
         [DependencyRun("osv-scanner", Status.OK, findings=[finding]),
          DependencyRun("pip-audit", Status.FAILED, manifest="requirements.txt")],
         coverage=[Coverage("Cargo", "Cargo.toml", "Cargo.lock", "generated", True, "cargo audit"),
-                  Coverage("vcpkg", "vcpkg.json", None, "not supported", False, None)],
+                  Coverage("Conda", "environment.yml", None, "not supported", False, None)],
     )
     assert main(["--path", str(root)]) == 7
     out = capsys.readouterr().out
     assert dependency_calls == [tmp_path / "run"]
     assert "Lock files generated for: Cargo.toml" in out
-    assert "Not checked by any tool: vcpkg (vcpkg.json)" in out
+    assert "Not checked by any tool: Conda (environment.yml)" in out
     assert "1 findings (1 medium), 1 distinct package/advisory pairs." in out
     assert "Failed: pip-audit (requirements.txt)" in out
     assert "Step 4 incomplete." in out
@@ -374,7 +374,7 @@ def test_incomplete_step_5_exits_with_8(monkeypatch, make_project, capsys, tmp_p
         tmp_path / "run",
         [Suite("Python", ".", "pip", "requirements.txt", tests_found=True, frameworks=["pytest"]),
          Suite("Rust", ".", "Cargo", "Cargo.toml")],
-        not_checked={"C/C++": "no CMakeLists.txt in the project folder"},
+        not_checked={"Java": "no package manager found in step 1"},
         errors=["test detection failed: boom"],
     )
     assert main(["--path", str(root)]) == 8
@@ -382,7 +382,7 @@ def test_incomplete_step_5_exits_with_8(monkeypatch, make_project, capsys, tmp_p
     assert step5_calls == [tmp_path / "run"]
     assert "Tests found in 1 of 2 checked build units." in out
     assert "No tests found for Rust – noted in the report." in out
-    assert "Not checked: C/C++ (no CMakeLists.txt in the project folder)." in out
+    assert "Not checked: Java (no package manager found in step 1)." in out
     assert f"Results: {tmp_path / 'run' / 'step5-tests'}" in out
     assert "Step 5 incomplete." in out
 

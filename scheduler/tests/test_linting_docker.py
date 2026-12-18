@@ -22,7 +22,7 @@ from scheduler.linting.docker import DockerError, DockerRunner
 
 pytestmark = pytest.mark.docker
 
-IMAGES = [f"code-analysis/lint-{name}:latest" for name in ("cpp", "dotnet", "java", "node", "python", "rust")]
+IMAGES = [f"code-analysis/lint-{name}:latest" for name in ("dotnet", "java", "node", "python", "rust")]
 
 
 @pytest.fixture(scope="module")
@@ -163,22 +163,3 @@ def test_rust(workspace, runner):
     text = (root / "src" / "main.rs").read_text()
     assert "v.is_empty()" in text  # Clippy fix
     assert "\n    if v.is_empty() {\n" in text  # rustfmt default (spaces), rustfmt.toml ignored
-
-
-def test_cpp_without_compilation_database(workspace, runner):
-    root = project(workspace, {
-        "conanfile.txt": "[requires]\n",
-        ".clang-format-ignore": "src/skip.cpp\n",
-        "include/util.h": "#pragma once\ninline int h(int* p) { if (p == 0) return 1; return *p; }\n",
-        "src/main.cpp": '#include "util.h"\nint main() {\n  int* q = 0;\n  return h(q);\n}\n',
-        "src/skip.cpp": "int skipped(){return 0;}\n",
-    })
-    result = lint(root, workspace, runner)
-    assert result.complete
-    tidy = next(run for run in result.tool_runs if run.tool == "clang-tidy")
-    assert tidy.status is Status.OK
-    assert any("results limited" in note for note in tidy.notes)
-    assert "modernize-use-nullptr" in rules(result)
-    assert "    int *q = 0;" in (root / "src" / "main.cpp").read_text()  # LLVM style, IndentWidth 4
-    assert (root / "src" / "skip.cpp").read_text() == "int skipped() { return 0; }\n"  # ignore file ignored
-    assert (root / ".clang-format-ignore").is_file()

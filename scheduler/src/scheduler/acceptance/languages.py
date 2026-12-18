@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -11,11 +10,9 @@ from pathlib import Path
 from scheduler.acceptance.filetree import ProjectFile
 from scheduler.acceptance.generated import exclusion_reason
 
-SUPPORTED_LANGUAGES = ("C", "C++", "C#", "Java", "JavaScript", "TypeScript", "Python", "Rust")
+SUPPORTED_LANGUAGES = ("C#", "Java", "JavaScript", "TypeScript", "Python", "Rust")
 
 _SUPPORTED_EXTENSIONS = {
-    "C": (".c",),
-    "C++": (".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".ipp"),
     "C#": (".cs",),
     "Java": (".java",),
     "JavaScript": (".js", ".mjs", ".cjs", ".jsx"),
@@ -26,7 +23,10 @@ _SUPPORTED_EXTENSIONS = {
 
 # Recognised so the abort message can name the language. Shell, HTML, CSS,
 # SQL, config and markup files are deliberately not counted as languages.
+# C and C++ were supported until 2026-12-18; .h counts as C.
 _UNSUPPORTED_EXTENSIONS = {
+    "C": (".c", ".h"),
+    "C++": (".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".ipp"),
     "Go": (".go",),
     "Kotlin": (".kt",),
     "Scala": (".scala",),
@@ -48,31 +48,6 @@ EXTENSION_TO_LANGUAGE = {
     for language, extensions in table.items()
     for ext in extensions
 }
-
-# .h is shared by C, C++ and Objective-C. Decided per file with GitHub
-# Linguist's heuristic (heuristics.yml: named patterns "objectivec" and "cpp",
-# otherwise C).
-_OBJECTIVE_C = re.compile(
-    r"^\s*(@(interface|class|protocol|property|end|synchronised|selector|implementation)\b|#import\s+.+\.h[\">])",
-    re.MULTILINE,
-)
-_CPP = re.compile(
-    "|".join(
-        (
-            r"^\s*#\s*include <(cstdint|string|vector|map|list|array|bitset|queue|stack|forward_list"
-            r"|unordered_map|unordered_set|(i|o|io)stream)>",
-            r"^\s*template\s*<",
-            r"^[ \t]*(try|constexpr)",
-            r"^[ \t]*catch\s*\(",
-            r"^[ \t]*(class|(using[ \t]+)?namespace)\s+\w+",
-            r"^[ \t]*(private|public|protected):$",
-            r"__has_cpp_attribute|__cplusplus >",
-            r"std::\w+",
-        )
-    ),
-    re.MULTILINE,
-)
-
 
 @dataclass(frozen=True)
 class LanguageReport:
@@ -117,26 +92,13 @@ def detect_languages(files: Iterable[ProjectFile], root: Path) -> LanguageReport
     excluded: dict[str, str] = {}
     for file in files:
         suffix = file.path.suffix.lower()
-        if suffix != ".h" and suffix not in EXTENSION_TO_LANGUAGE:
+        if suffix not in EXTENSION_TO_LANGUAGE:
             continue
         if reason := exclusion_reason(root / file.path):
             excluded[file.path.as_posix()] = reason
             continue
-        language = header_language(root / file.path) if suffix == ".h" else EXTENSION_TO_LANGUAGE[suffix]
-        totals[language] += file.size
+        totals[EXTENSION_TO_LANGUAGE[suffix]] += file.size
 
     ordered = sorted((+totals).items(), key=lambda item: (-item[1], item[0]))
     return LanguageReport(dict(ordered), excluded)
 
-
-def header_language(path: Path) -> str:
-    """Objective-C, C++ or C for a .h file (Linguist's heuristic)."""
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return "C"
-    if _OBJECTIVE_C.search(text):
-        return "Objective-C"
-    if _CPP.search(text):
-        return "C++"
-    return "C"

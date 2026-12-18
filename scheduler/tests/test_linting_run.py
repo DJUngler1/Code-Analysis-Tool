@@ -186,7 +186,7 @@ def test_output_dir_missing(make_project):
 @pytest.mark.parametrize(
     ("languages", "expected"),
     [
-        (("C++", "C", "Go"), ["C/C++"]),
+        (("C++", "C", "Go"), []),  # not supported (C and C++ since 2026-12-18)
         (("TypeScript", "Python", "JavaScript"), ["JavaScript/TypeScript", "Python"]),
         (("Rust", "C#", "Java"), ["Rust", "C#", "Java"]),
     ],

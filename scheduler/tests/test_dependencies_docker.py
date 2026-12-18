@@ -1,7 +1,7 @@
 """Step 4 with the real tool images and the online services (`pytest -m docker`, needs internet).
 
-Needs the images osv-scanner, audit-python, lint-node, lint-rust, lint-dotnet,
-lint-cpp and sonar-scanner (`docker compose -f docker/docker-compose.yml
+Needs the images osv-scanner, audit-python, lint-node, lint-rust, lint-dotnet
+and sonar-scanner (`docker compose -f docker/docker-compose.yml
 --profile tools build`). The test projects must lie in a folder Docker can
 mount (CODE_ANALYSIS_DOCKER_TEST_DIR).
 """
@@ -23,7 +23,7 @@ from scheduler.linting.model import Status
 
 pytestmark = pytest.mark.docker
 
-IMAGES = [osv.IMAGE, lockfiles.NODE_IMAGE, lockfiles.RUST_IMAGE, lockfiles.DOTNET_IMAGE, lockfiles.CPP_IMAGE,
+IMAGES = [osv.IMAGE, lockfiles.NODE_IMAGE, lockfiles.RUST_IMAGE, lockfiles.DOTNET_IMAGE,
           lockfiles.JAVA_IMAGE, lockfiles.PYTHON_IMAGE]
 POM = """<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>
 <groupId>x</groupId><artifactId>x</artifactId><version>1</version><dependencies><dependency>
@@ -103,15 +103,13 @@ def test_mixed_project(workspace, runner):
         "gradle/settings.gradle": "rootProject.name = 'x'\n",
         "gradle/build.gradle": "plugins { id 'java' }\nrepositories { mavenCentral() }\n"
                                "dependencies { implementation 'org.apache.logging.log4j:log4j-core:2.14.1' }\n",
-        "cpp/main.cpp": "int main() { return 0; }\n",
-        "cpp/conanfile.txt": "[requires]\nzlib/1.2.11\n",
     })
     commit_all(root)
     result = check(root, workspace, runner)
     assert result.complete, [(run.tool, run.notes) for run in result.tool_runs if run.status is Status.FAILED]
 
     coverage = {entry.manager: entry for entry in result.coverage}
-    for manager in ("npm", "Pipenv", "Poetry", "Cargo", "NuGet", "Gradle", "Conan"):
+    for manager in ("npm", "Pipenv", "Poetry", "Cargo", "NuGet", "Gradle"):
         assert coverage[manager].lockfile_state == "generated", (manager, coverage[manager].notes)
     lockfile_dir = workspace / "results/run/step4-dependencies/lockfiles"
     assert (lockfile_dir / "gradle/gradle.lockfile").is_file() and (lockfile_dir / "cs/packages.lock.json").is_file()
@@ -122,7 +120,6 @@ def test_mixed_project(workspace, runner):
     assert {"web/package-lock.json", "py/requirements.txt", "pipenvapp/Pipfile.lock", "poetryapp/poetry.lock",
             "rs/Cargo.lock", "cs/packages.lock.json", "maven/pom.xml", "gradle/gradle.lockfile"} <= manifests
     assert {"RUSTSEC-2021-0003", "GHSA-5crp-9r3c-p9vr", LOG4SHELL, "CVE-2021-23337"} <= found
-    assert not any(finding.manifest == "cpp/conan.lock" for finding in osv_run.findings)  # no ConanCenter data
 
     audits = {(run.tool, run.manifest): run for run in result.tool_runs if run.tool != "osv-scanner"}
     # npm audit names only GitHub advisories; the CVE comes from OSV's finding of the same advisory.

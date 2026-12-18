@@ -6,7 +6,6 @@ from pathlib import Path
 
 from scheduler.linting.reports import (
     files_with_errors,
-    parse_clang_tidy,
     parse_clippy,
     parse_dotnet_report,
     parse_sarif,
@@ -64,32 +63,6 @@ def test_clippy_messages():
         ("unused_variables", "src/main.rs", 4),
         ("clippy::len_zero", "src/main.rs", 3),
     ]
-
-
-def test_run_clang_tidy_output():
-    output = (FIXTURES / "run-clang-tidy.out").read_text()
-    directories = {"/work/cpp/a.cpp": Path("/work/cpp"), "/work/cpp/b.c": Path("/work/cpp")}
-    report = parse_clang_tidy(output, project=Path("/work/cpp"), directories=directories)
-    assert [(finding.rule, finding.file, finding.line) for finding in report.findings] == [
-        ("modernize-use-nullptr", "a.cpp", 4)
-    ]
-    assert (report.suppressed, report.nolint) == (4, 1)
-
-
-def test_clang_tidy_deduplicates_header_findings_and_drops_system_headers():
-    output = "\n".join([
-        "/work/cpp/include/x.h:2:5: warning: use nullptr [modernize-use-nullptr]",
-        "/work/cpp/include/x.h:2:5: warning: use nullptr [modernize-use-nullptr]",
-        "/usr/include/stdio.h:1:1: warning: something [bugprone-foo]",
-        "/work/cpp/src/a.cpp:1:10: error: 'fmt/core.h' file not found [clang-diagnostic-error]",
-        "Suppressed 7 warnings (5 in non-user code, 2 NOLINT).",
-    ])
-    report = parse_clang_tidy(output, project=Path("/work/cpp"))
-    assert [(finding.file, finding.severity) for finding in report.findings] == [
-        ("include/x.h", "warning"),
-        ("src/a.cpp", "error"),
-    ]
-    assert (report.suppressed, report.nolint) == (7, 2)
 
 
 def test_files_with_errors():

@@ -55,8 +55,6 @@ MAX_RESULTS = 10_000  # the Web API returns at most this many issues per search
 # The scanner works in the container: the Rust analyzer extracted into a
 # working directory on a macOS bind mount could not be started.
 SCANNER_WORK_DIR = "/tmp/scannerwork"
-# sonar-cxx's sensor is off by default; these are its recommended C and C++ suffixes.
-CXX_SUFFIXES = ".c,.h,.cc,.cpp,.cxx,.c++,.hh,.hpp,.hxx,.h++,.ipp"
 MEASURES = (
     "ncloc", "lines", "files", "functions", "classes", "statements",
     "complexity", "cognitive_complexity",
@@ -66,18 +64,9 @@ MEASURES = (
     "comment_lines", "comment_lines_density",
 )
 FILE_MEASURES = "ncloc,complexity,cognitive_complexity,duplicated_lines,duplicated_blocks"
-# sonar-cxx's "Sonar way" activates no rule. This copy of it activates the
-# plugin's own rules (repository "cxx", without rule templates).
-CXX_PROFILE = "Sonar way + sonar-cxx rules"
-# Left out of that profile, with the reason (docs/staticAnalysis/README.md).
-CXX_EXCLUDED_RULES = {
-    # Without a configured header pattern (default: empty) it reported every
-    # file as BLOCKER, also files with a copyright and SPDX header.
-    "cxx:FileHeader": "reports every file without a configured header pattern",
-}
 # Step-1 language -> SonarQube language key (quality profiles).
 SONAR_LANGUAGES = {
-    "C": "cxx", "C++": "cxx", "C#": "cs", "Java": "java", "JavaScript": "js",
+    "C#": "cs", "Java": "java", "JavaScript": "js",
     "TypeScript": "ts", "Python": "py", "Rust": "rust",
 }
 _IMPACT_ORDER = ("BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO")
@@ -172,8 +161,6 @@ def _analyse(ctx: AnalysisContext, run: AnalysisRun, api: SonarApi, token: str) 
     if not api.get("api/projects/search", {"projects": key}).get("components"):
         api.post("api/projects/create", {"project": key, "name": ctx.project.name})
     run.details.update({"project_key": key, "web_interface": f"{WEB_INTERFACE}/dashboard?id={key}"})
-    if {"C", "C++"} & set(ctx.languages):
-        run.details["cxx_profile"] = use_cxx_profile(api, key)
 
     workspace = sonar_dir / "workspace"
     try:
@@ -212,33 +199,6 @@ def _analyse(ctx: AnalysisContext, run: AnalysisRun, api: SonarApi, token: str) 
             shutil.rmtree(sonar_dir / cache, ignore_errors=True)
 
 
-def use_cxx_profile(api: SonarApi, key: str) -> dict:
-    """Use the plugin's own C/C++ rules for the project.
-
-    sonar-cxx's default profile "Sonar way" activates none of its rules; its
-    wiki says to copy that profile and activate rules in the copy. The copy
-    gets every rule of the repository "cxx" (the plugin's own checks) except
-    the rule templates and CXX_EXCLUDED_RULES, with the plugin's default
-    parameters. Rules of other
-    tools (clang-tidy, cppcheck, ...) stay off: their reports are not imported.
-    Repeated on every run, so rules of a newer plugin version are added too.
-    """
-    profiles = api.get("api/qualityprofiles/search", {"language": "cxx"}).get("profiles", [])
-    profile = next((entry for entry in profiles if entry.get("name") == CXX_PROFILE), None)
-    if profile is None:
-        builtin = next(entry for entry in profiles if entry.get("isBuiltIn") or entry.get("name") == "Sonar way")
-        profile = api.post("api/qualityprofiles/copy", {"fromKey": builtin["key"], "toName": CXX_PROFILE})
-    api.post("api/qualityprofiles/activate_rules",
-             {"targetKey": profile["key"], "repositories": "cxx", "is_template": "false"})
-    for rule in CXX_EXCLUDED_RULES:
-        api.post("api/qualityprofiles/deactivate_rule", {"key": profile["key"], "rule": rule})
-    api.post("api/qualityprofiles/add_project", {"language": "cxx", "project": key, "qualityProfile": CXX_PROFILE})
-    current = next((entry for entry in api.get("api/qualityprofiles/search", {"language": "cxx"}).get("profiles", [])
-                    if entry.get("name") == CXX_PROFILE), profile)
-    return {"name": CXX_PROFILE, "active_rules": current.get("activeRuleCount"),
-            "excluded_rules": dict(CXX_EXCLUDED_RULES)}
-
-
 # --- project copy and parameters ------------------------------------------------
 
 
@@ -265,8 +225,6 @@ def analysis_properties(ctx: AnalysisContext, key: str) -> dict[str, str]:
         # The copy has no history: no blame information.
         "sonar.scm.disabled": "true",
         "sonar.exclusions": ",".join(exclusions(ctx.acceptance.languages.excluded)),
-        # sonar-cxx: switch on its C/C++ sensor.
-        "sonar.cxx.file.suffixes": CXX_SUFFIXES,
         # Clippy already ran in step 2.
         "sonar.rust.clippy.enabled": "false",
     }
@@ -445,7 +403,7 @@ def _collect(ctx: AnalysisContext, run: AnalysisRun, api: SonarApi, key: str, so
     run.rulesets = [{"name": profile["name"], "language": profile["language"], "key": profile.get("key")}
                     for profile in profiles if profile["language"] in wanted]
     run.details["plugins"] = {plugin["key"]: plugin.get("version") for plugin in plugins
-                              if plugin["key"] in {"java", "python", "javascript", "csharp", "cxx", "rust"}}
+                              if plugin["key"] in {"java", "python", "javascript", "csharp", "rust"}}
     run.details["duplicated_files"] = [
         {"file": component.get("path"), **{m["metric"]: m.get("value") for m in component.get("measures", [])}}
         for component in files

@@ -17,8 +17,7 @@ Requirements: Docker (Docker Desktop on macOS/Windows) and, for the LLM evaluati
    - `PROJECTS_DIR` to the folder that contains your projects. It is mounted **read-write** at the same path inside the container, so you can paste host paths unchanged. Only projects below this folder can be analyzed.
    - `OUTPUT_DIR` to the folder for the results, outside your projects. It is created if missing.
    - `SONARQUBE_ADMIN_PASSWORD` and `SONARQUBE_DB_PASSWORD` for SonarQube (step 3). The admin password needs at least 12 characters with an uppercase and a lowercase letter, a digit and a special character. The tool sets it on SonarQube's first start; you log in with it at http://localhost:9000.
-   - Optional: `CONAN_AUDIT_TOKEN` for `conan audit` in step 4 (free registration at https://audit.conan.io/register).
-2. Build the tool images: linters/formatters, OpenGrep, the SonarQube scanners, the dependency checks and the test images. Do this once, and again after changes in `docker/linters/`, `docker/static-analysis/`, `docker/dependencies/`, `docker/tests/` or the rule sets in `[opengrep]` of `code-analysis.toml`. It downloads the toolchains (about 5 GB; the six test images of step 5 take about 10 GB more disk space):
+2. Build the tool images: linters/formatters, OpenGrep, the SonarQube scanners, the dependency checks and the test images. Do this once, and again after changes in `docker/linters/`, `docker/static-analysis/`, `docker/dependencies/`, `docker/tests/` or the rule sets in `[opengrep]` of `code-analysis.toml`. It downloads the toolchains (about 5 GB; the five test images of step 5 take about 10 GB more disk space):
    ```sh
    docker compose -f docker/docker-compose.yml --profile tools build
    ```
@@ -55,11 +54,11 @@ All settings are in one file, [`code-analysis.toml`](code-analysis.toml) in the 
 ### Acceptance check (step 1)
 
 A project is accepted when:
-- its primary language (largest share of source code) is one of C, C++, C#, Java, JavaScript, TypeScript, Python or Rust,
-- it uses a package manager for that language, e.g. `pyproject.toml` / `requirements.txt`, `package.json`, `pom.xml` / `build.gradle`, `*.csproj`, `Cargo.toml`; for C/C++ only Conan (`conanfile.txt` / `conanfile.py`) or vcpkg (`vcpkg.json`) count,
+- its primary language (largest share of source code) is one of C#, Java, JavaScript, TypeScript, Python or Rust (C and C++ were removed on 2026-12-18),
+- it uses a package manager for that language, e.g. `pyproject.toml` / `requirements.txt`, `package.json`, `pom.xml` / `build.gradle`, `*.csproj`, `Cargo.toml`,
 - it is a git repository without uncommitted changes. Later steps (formatter) modify files, so every change must be reviewable and revertible with git.
 
-Language shares are bytes of source code per language, as on GitHub. A `.h` file counts as C, C++ or Objective-C depending on its content (GitHub Linguist's rule). Generated files are not counted (see [Generated files](docs/linterConventions/README.md#generated-files)); the output names how many were left out.
+Language shares are bytes of source code per language, as on GitHub. Generated files are not counted (see [Generated files](docs/linterConventions/README.md#generated-files)); the output names how many were left out.
 
 | Exit code | Meaning |
 |---|---|
@@ -156,15 +155,15 @@ Each run copies the threat model it used into its folder (`threat-model.md`, `.j
 
 ### Linters and formatters (step 2)
 
-After the project is accepted, the tool runs a fixed formatter and linter per language, as defined in [docs/linterConventions/README.md](docs/linterConventions/README.md). It covers every supported language found in the project, however small its share (e.g. a single C file in a Java/C++ project). A language is skipped in step 2 only if git knows none of its files (all of them ignored or in vendored/build folders).
+After the project is accepted, the tool runs a fixed formatter and linter per language, as defined in [docs/linterConventions/README.md](docs/linterConventions/README.md). It covers every supported language found in the project, however small its share (e.g. a single Python file in a Java project). A language is skipped in step 2 only if git knows none of its files (all of them ignored or in vendored/build folders).
 
-- **What changes in the project:** the formatters and automatic fixes change files in the project. The changes stay **uncommitted**: review them with `git diff`, then commit or discard them. Until then, step 1 rejects the project on the next run. Configuration files of the project that the tools would otherwise read (`.editorconfig`, `.globalconfig`, `biome.json`, `.clang-format-ignore`) are moved out during the run and moved back afterwards.
+- **What changes in the project:** the formatters and automatic fixes change files in the project. The changes stay **uncommitted**: review them with `git diff`, then commit or discard them. Until then, step 1 rejects the project on the next run. Configuration files of the project that the tools would otherwise read (`.editorconfig`, `.globalconfig`, `biome.json`) are moved out during the run and moved back afterwards.
 - **Builds for the linters of C# and Java:** after formatting, the tool builds a copy of the project in the run folder; the project itself is not built.
   - **C#:** `dotnet build` with the .NET analyzers of the SDK in Microsoft's mode `Recommended` (145 rules as warnings instead of the 29 dotnet format applies by default). The findings come from the compiler's SARIF logs.
   - **Java:** the project's Maven or Gradle build compiles the code, and PMD gets the classpath (`--aux-classpath`) to resolve types.
   - **If a build fails,** the note says so and the step continues as without the build: C# with dotnet format's results only, PMD without type information. Details: [C#](docs/linterConventions/README.md#c), [type information for PMD](docs/linterConventions/README.md#type-information-for-pmd).
 - **Generated files** (e.g. SWIG or protobuf output, minified JavaScript) are neither formatted nor linted. They are recognised by their content, see [Generated files](docs/linterConventions/README.md#generated-files).
-- **How the tools run:** each tool runs in a fresh container of its language image (`code-analysis/lint-<language>`). The scheduler starts these containers through the Docker socket. Project code that the tools execute, such as build scripts, .NET analyzers or CMake, only runs in those containers, which don't get the socket.
+- **How the tools run:** each tool runs in a fresh container of its language image (`code-analysis/lint-<language>`). The scheduler starts these containers through the Docker socket. Project code that the tools execute, such as build scripts or .NET analyzers, only runs in those containers, which don't get the socket.
 - **Results** for step 6 are written to `OUTPUT_DIR/<project>/<date_time>Z/` (UTC):
 
 | Path | Content |
@@ -175,7 +174,6 @@ After the project is accepted, the tool runs a fixed formatter and linter per la
 | `step2-linting/changes.patch` | All changes the tools made to the project |
 | `step2-linting/excluded-files.json` | Generated files that were neither formatted nor linted, each with the reason |
 | `step2-linting/<language>/<tool>/` | Raw output of each tool (SARIF reports, stdout/stderr) and the tool's own `changes.patch` |
-| `step2-linting/cpp-build/` | C/C++ only: the CMake build folder generated for `compile_commands.json` |
 
 ### Static code analysis (step 3)
 
@@ -185,7 +183,6 @@ After step 2, OpenGrep and SonarQube Community Build analyse the project in para
 - **Rules:** OpenGrep ships no rules. The rule sets are defined in `[opengrep.rulesets.<name>]` of [`code-analysis.toml`](code-analysis.toml), and `active` under `[opengrep]` lists the active ones:
   - `opengrep-rules`, the OpenGrep fork of the Semgrep rules;
   - `semgrep-rules`, Semgrep's current rules. Results produced with them must not be published (see [Licenses](docs/staticAnalysis/README.md#licenses)).
-  - `0xdea-semgrep-rules`, for C and C++.
 
   To switch, edit `active` in that file and rebuild the OpenGrep image (`docker compose -f docker/docker-compose.yml --profile tools build opengrep`). Only active rule sets are downloaded. A new rule set needs an `[opengrep.rulesets.<name>]` entry. The rules are stored only in the local image, never in this repository.
 - **What it scans:** the working tree as step 2 left it, with the files git knows. OpenGrep's own default ignore list applies (e.g. `tests/`, `build/`, `vendor/`, `node_modules/`), and the project's `.semgrepignore` is ignored. With `--taint-intrafile`, OpenGrep follows data across functions within a file, not across files.
@@ -193,10 +190,8 @@ After step 2, OpenGrep and SonarQube Community Build analyse the project in para
 
 **SonarQube** finds bugs, code smells, vulnerabilities and duplications, and measures the code (lines, complexity).
 - **Server:** SonarQube Community Build 26.9 with PostgreSQL, started by `up -d`. Its web interface at http://localhost:9000 shows each analysed project with its history (user `admin`, `SONARQUBE_ADMIN_PASSWORD`).
-- **Languages:**
-  - C#, Java, JavaScript, TypeScript, Python and Rust use the official analyzers.
-  - C and C++ use the community plugin sonar-cxx. Its own default profile activates no rule, so the tool uses the profile "Sonar way + sonar-cxx rules": the plugin's 22 own rules (complexity, size, naming, layout), without `cxx:FileHeader`, which reported every file. They find maintainability problems, not bugs; those come from clang-tidy (step 2) and OpenGrep.
-- **Rules:** the default quality profile "Sonar way" of each language (C/C++: see above). The project's `sonar-project.properties` is ignored, and so are the folders and generated files that steps 1 and 2 leave out.
+- **Languages:** C#, Java, JavaScript, TypeScript, Python and Rust, with the official analyzers.
+- **Rules:** the default quality profile "Sonar way" of each language. The project's `sonar-project.properties` is ignored, and so are the folders and generated files that steps 1 and 2 leave out.
 - **How it runs:** the scanners (`code-analysis/sonar-scanner`, `code-analysis/sonar-dotnet`) work on a copy of the project in the run folder, so the project is not changed. Java projects are compiled first with their Maven or Gradle, because SonarQube's Java analysis needs the bytecode. Projects with C# are analysed during `dotnet build`. If a build fails, the language is analysed with less precision or not at all, and the status is `partial`.
 
 **Results** for step 6 go into the same run folder:
@@ -214,7 +209,7 @@ After step 2, OpenGrep and SonarQube Community Build analyse the project in para
 
 After step 3, the project's dependencies are checked for known vulnerabilities, as defined in [docs/dependencyAudit/README.md](docs/dependencyAudit/README.md).
 - **Stage 1:** OSV-Scanner checks the lock files of all ecosystems.
-- **Stage 2:** the audit of each package manager step 1 found: npm, Yarn, pnpm, Bun, `cargo audit`, `dotnet package list --vulnerable` and `pip-audit`. `conan audit` runs only with a token.
+- **Stage 2:** the audit of each package manager step 1 found: npm, Yarn, pnpm, Bun, `cargo audit`, `dotnet package list --vulnerable` and `pip-audit`.
 - **Parallel:** all checks run at the same time.
 
 **How it runs:**
@@ -226,8 +221,7 @@ After step 3, the project's dependencies are checked for known vulnerabilities, 
 
 **Gaps:**
 - Maven and Gradle have no audit of their own, but OSV-Scanner covers them.
-- The OSV database has no data for Conan packages; only `conan audit` with a token covers them.
-- vcpkg and Conda are not checked at all.
+- Conda is not checked at all.
 
 | Path | Content |
 |---|---|
@@ -241,12 +235,11 @@ After step 3, the project's dependencies are checked for known vulnerabilities, 
 After step 4, the tool finds and runs the project's tests, measures their coverage and tests them with mutants, as defined in [docs/testAnalysis/README.md](docs/testAnalysis/README.md).
 
 - **Finding the tests:**
-  - A test suite holds the tests of one build unit, e.g. a Python project, a `package.json`, a Maven or Gradle build, a .NET test project, a Cargo workspace or a CMake project.
-  - Tests are found from the files git knows, with the default conventions of the test frameworks (e.g. pytest's `test_*.py`, Jest's `__tests__/` and `*.test.js`, JUnit's `@Test`, Rust's `#[test]`, CTest's `add_test`).
+  - A test suite holds the tests of one build unit, e.g. a Python project, a `package.json`, a Maven or Gradle build, a .NET test project or a Cargo workspace.
+  - Tests are found from the files git knows, with the default conventions of the test frameworks (e.g. pytest's `test_*.py`, Jest's `__tests__/` and `*.test.js`, JUnit's `@Test`, Rust's `#[test]`).
   - A language without tests is named in the output and noted in the results.
-  - C/C++: only CMake projects with a `CMakeLists.txt` in the project folder are checked.
 - **Running the tests:**
-  - Each suite runs in a fresh container of its language's test image (`code-analysis/test-<language>`), on a copy of the project, with the project's framework or build tool: pytest, Jest/Vitest/Mocha/`node:test`/Bun, Maven/Gradle, `dotnet test`, `cargo test`, CTest.
+  - Each suite runs in a fresh container of its language's test image (`code-analysis/test-<language>`), on a copy of the project, with the project's framework or build tool: pytest, Jest/Vitest/Mocha/`node:test`/Bun, Maven/Gradle, `dotnet test`, `cargo test`.
   - Failing tests are results, not errors.
   - JavaScript tests that need a browser (Playwright, Cypress, Karma) and Conda environments are not run.
 - **Network:** the tests execute the project's code, so they run **without network** by default.
@@ -254,8 +247,8 @@ After step 4, the tool finds and runs the project's tests, measures their covera
   - To let the tests use the network, set `network = true` under `[tests]` in [`code-analysis.toml`](code-analysis.toml). Only do this if you trust the project's code.
   - The same file sets the time limit per test run (`time_limit_minutes`, default 60, `0` for no limit). The tool reads it at every run.
 - **Changes of step 2:** if step 2 changed the project, the tests also run on the last commit (HEAD), and tests that end differently are listed. Without differences, nothing is reported.
-- **Coverage:** after the tests, a second run measures the line and branch coverage with one tool per language: coverage.py, Jest/Vitest/c8, JaCoCo, coverlet, cargo-llvm-cov, gcovr. There is no minimum. It counts the program's source files, not the tests; source files no test loaded are listed.
-- **Mutation testing:** mutmut, StrykerJS, PIT, Stryker.NET and cargo-mutants change the source code in small ways and check whether the tests notice. Tests that failed are left out where the tool allows it (StrykerJS cannot: such suites are skipped). C/C++ is not supported. `[tests.mutation]` in [`code-analysis.toml`](code-analysis.toml) sets the scope and the time limit:
+- **Coverage:** after the tests, a second run measures the line and branch coverage with one tool per language: coverage.py, Jest/Vitest/c8, JaCoCo, coverlet, cargo-llvm-cov. There is no minimum. It counts the program's source files, not the tests; source files no test loaded are listed.
+- **Mutation testing:** mutmut, StrykerJS, PIT, Stryker.NET and cargo-mutants change the source code in small ways and check whether the tests notice. Tests that failed are left out where the tool allows it (StrykerJS cannot: such suites are skipped). `[tests.mutation]` in [`code-analysis.toml`](code-analysis.toml) sets the scope and the time limit:
   - `mode = "sample"` (default): a reproducible random sample of `sample_files` (default 20) source files the tests cover. `mode = "full"`: every source file, which can take hours on large projects.
   - `time_limit_minutes` (default 60, `0` for no limit) per mutation run; results written until then are kept.
 

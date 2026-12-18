@@ -1,6 +1,6 @@
 """Read the test reports of the frameworks into TestCase lists (5.2).
 
-- JUnit XML: pytest, Maven Surefire, Gradle, CTest, Vitest, Mocha (xunit), node:test, Bun.
+- JUnit XML: pytest, Maven Surefire, Gradle, Vitest, Mocha (xunit), node:test, Bun.
 - TRX: dotnet test (VSTest).
 - Jest's JSON report.
 - libtest's text output: cargo test (its JSON output needs a nightly toolchain).
@@ -69,14 +69,12 @@ def _junit_case(case: ET.Element, suites: tuple[str, ...]) -> TestCase:
     for child in case:
         if child.tag in ("failure", "error"):
             outcome = "failed" if child.tag == "failure" else "error"
-            # The message attribute is a summary; the text (or CTest's output) has the details.
+            # The message attribute is a summary; the text (or the test's output) has the details.
             details = (child.text or "").strip() or (case.findtext("system-out") or "").strip()
             message = "\n".join(part for part in (child.get("message"), details) if part)
             break
         if child.tag == "skipped":
             outcome, message = "skipped", child.get("message") or child.text or ""
-    if case.get("status") in ("notrun", "disabled") and outcome == "passed":  # CTest
-        outcome = "skipped"
     if classname in PLACEHOLDER_CLASSNAMES:
         test_id = " > ".join([*filter(None, suites), name])
     elif classname == name:

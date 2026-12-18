@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from scheduler.linting.languages import cpp, csharp, java, javascript, python, rust
+from scheduler.linting.languages import csharp, java, javascript, python, rust
 from scheduler.linting.model import ToolRun
 from scheduler.linting.session import LintContext
 
@@ -20,7 +20,6 @@ class LanguageGroup:
 
 
 GROUPS = (
-    LanguageGroup(cpp.LANGUAGE, ("C", "C++"), cpp.IMAGE, cpp.SUFFIXES, cpp.run),
     LanguageGroup(csharp.LANGUAGE, ("C#",), csharp.IMAGE, csharp.SUFFIXES, csharp.run),
     LanguageGroup(java.LANGUAGE, ("Java",), java.IMAGE, java.SUFFIXES, java.run),
     LanguageGroup(javascript.LANGUAGE, ("JavaScript", "TypeScript"), javascript.IMAGE, javascript.SUFFIXES,

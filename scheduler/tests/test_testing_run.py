@@ -55,12 +55,6 @@ def test_surefire_and_gradle_junit():
     assert "expected: <3> but was: <2>" in gradle[0].message
 
 
-def test_ctest_junit_uses_the_output_of_a_failed_test():
-    tests = parse_junit(FIXTURES / "ctest-junit.xml")
-    assert outcomes(tests) == {"passes": "passed", "fails": "failed"}
-    assert tests[1].message.startswith("Subprocess aborted\n") and "Assertion `1 + 1 == 3' failed" in tests[1].message
-
-
 def test_javascript_junit_reports():
     assert list(outcomes(parse_junit(FIXTURES / "vitest-junit.xml")).items()) == [
         ("test/calc.test.js > calc > adds", "passed"),

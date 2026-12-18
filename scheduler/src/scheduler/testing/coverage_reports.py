@@ -1,6 +1,6 @@
 """Read coverage reports into FileCoverage per project file (5.3).
 
-- Cobertura XML: coverage.py, Jest and c8 (Istanbul), Vitest (v8), coverlet, cargo-llvm-cov, gcovr.
+- Cobertura XML: coverage.py, Jest and c8 (Istanbul), Vitest (v8), coverlet, cargo-llvm-cov.
 - JaCoCo XML: JaCoCo (Java); its paths are relative to the source folders.
 
 Only files inside the copy of the project are kept; their paths become

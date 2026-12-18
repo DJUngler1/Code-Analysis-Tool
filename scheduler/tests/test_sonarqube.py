@@ -98,7 +98,7 @@ class FakeApi:
         if path == "api/qualityprofiles/search":
             return {"profiles": fixture("quality-profiles.json")}
         if path == "api/plugins/installed":
-            return {"plugins": [{"key": "python", "version": "5.31 (build 36502)"}, {"key": "cxx", "version": "2.4"}]}
+            return {"plugins": [{"key": "python", "version": "5.31 (build 36502)"}]}
         if path == "api/rules/search":
             cwe = {"python:S4790": ["1240"], "python:S4830": ["295"]}.get(params["rule_key"], [])
             owasp = {"python:S4790": ["a2"], "python:S4830": ["a2", "a5"]}.get(params["rule_key"], [])
@@ -195,7 +195,7 @@ def test_cli_scan(make_project, tmp_path):
 
     properties = (sonar_dir / "sonar-project.properties").read_text()
     assert "sonar.projectKey=code-analysis_project1\n" in properties
-    assert "sonar.cxx.file.suffixes=.c,.h,.cc,.cpp,.cxx,.c++,.hh,.hpp,.hxx,.h++,.ipp\n" in properties
+    assert "sonar.cxx" not in properties  # C and C++ are not supported (since 2026-12-18)
     assert "sonar.rust.clippy.enabled=false\n" in properties
     assert "sonar.python.version=3.10\n" in properties
     exclusions = next(line for line in properties.splitlines() if line.startswith("sonar.exclusions="))
@@ -425,45 +425,3 @@ def test_issue_severity(impacts, expected):
     issue = {"rule": "py:S1", "component": "k:a.py", "impacts": impacts, "severity": "MAJOR", "type": "BUG"}
     finding = sonarqube.issue_finding(issue, "k", {}, {}, Path("/p"))
     assert (finding.severity, finding.tool_severity, finding.category) == expected
-
-
-class ProfileApi:
-    """Quality profile endpoints for use_cxx_profile."""
-
-    def __init__(self, existing: bool):
-        self.calls = []
-        self.profiles = [{"key": "builtin", "name": "Sonar way", "isBuiltIn": True, "activeRuleCount": 0}]
-        if existing:
-            self.profiles.append({"key": "own", "name": sonarqube.CXX_PROFILE, "activeRuleCount": 22})
-
-    def get(self, path, params=None):
-        self.calls.append(("GET", path, dict(params or {})))
-        assert path == "api/qualityprofiles/search" and params == {"language": "cxx"}
-        return {"profiles": self.profiles}
-
-    def post(self, path, params=None):
-        self.calls.append(("POST", path, dict(params or {})))
-        if path == "api/qualityprofiles/copy":
-            self.profiles.append({"key": "own", "name": params["toName"], "activeRuleCount": 0})
-            return {"key": "own", "name": params["toName"]}
-        if path == "api/qualityprofiles/activate_rules":
-            self.profiles[-1]["activeRuleCount"] = 23
-        if path == "api/qualityprofiles/deactivate_rule":
-            self.profiles[-1]["activeRuleCount"] -= 1
-        return {}
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_cxx_profile(existing):
-    api = ProfileApi(existing)
-    info = sonarqube.use_cxx_profile(api, "code-analysis_x")
-    posts = [(path, params) for method, path, params in api.calls if method == "POST"]
-    copies = [params for path, params in posts if path == "api/qualityprofiles/copy"]
-    assert copies == ([] if existing else [{"fromKey": "builtin", "toName": "Sonar way + sonar-cxx rules"}])
-    # Every run: all own rules except templates, then the excluded ones off again.
-    assert ("api/qualityprofiles/activate_rules",
-            {"targetKey": "own", "repositories": "cxx", "is_template": "false"}) in posts
-    assert ("api/qualityprofiles/deactivate_rule", {"key": "own", "rule": "cxx:FileHeader"}) in posts
-    assert ("api/qualityprofiles/add_project",
-            {"language": "cxx", "project": "code-analysis_x", "qualityProfile": "Sonar way + sonar-cxx rules"}) in posts
-    assert info["active_rules"] == 22 and "cxx:FileHeader" in info["excluded_rules"]

@@ -1,6 +1,6 @@
 """Generated files (acceptance/generated.py): neither formatted nor linted.
 
-Tools that get a file list (clang-format, clang-tidy, google-java-format) or
+Tools that get a file list (google-java-format) or
 an exclude list (PMD) never see these files. Tools that work on whole folders
 (Biome, Ruff, cargo clippy/fmt, dotnet format) cannot skip single files, so
 after each tool its findings in these files are dropped and its changes to

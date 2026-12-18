@@ -130,7 +130,7 @@ def test_taint_across_functions_and_ignore_lists(workspace, runner, image_rulese
 
 def test_every_supported_language_gets_rules(workspace, runner, image_rulesets):
     base = next((name for name in ("opengrep-rules", "semgrep-rules") if name in image_rulesets), None)
-    if base is None or "0xdea-semgrep-rules" not in image_rulesets:
+    if base is None:
         pytest.skip(f"the image has other rule sets: {', '.join(image_rulesets)}")
     root = project(workspace, {
         # A manifest per language: step 1 needs one for the primary language.
@@ -139,7 +139,6 @@ def test_every_supported_language_gets_rules(workspace, runner, image_rulesets):
         "cs/app.csproj": '<Project Sdk="Microsoft.NET.Sdk"/>\n',
         "requirements.txt": "",
         "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n',
-        "conanfile.txt": "[requires]\n",
         "src/main/java/x/Hash.java": "package x;\n\nimport java.security.MessageDigest;\n\npublic class Hash {\n"
                                      "    public byte[] hash(byte[] d) throws Exception {\n"
                                      '        return MessageDigest.getInstance("MD5").digest(d);\n    }\n}\n',
@@ -152,10 +151,8 @@ def test_every_supported_language_gets_rules(workspace, runner, image_rulesets):
         "app.py": "import pickle\n\n\ndef load(data):\n    return pickle.loads(data)\n",
         "rs/main.rs": "fn main() {\n    let args: Vec<String> = std::env::args().collect();\n"
                       '    println!("{}", args[0]);\n}\n',
-        "c/main.c": "#include <stdio.h>\nint main(void) {\n    char buf[16];\n    gets(buf);\n    return 0;\n}\n",
-        "cpp/copy.cpp": "#include <cstring>\nvoid copy(char *dst, const char *src) {\n    strcpy(dst, src);\n}\n",
     })
-    result = analyse(root, workspace, runner, (base, "0xdea-semgrep-rules"))
+    result = analyse(root, workspace, runner, (base,))
     assert result.complete
     assert {
         (base, "java.lang.security.audit.crypto.use-of-md5", "src/main/java/x/Hash.java"),
@@ -165,12 +162,9 @@ def test_every_supported_language_gets_rules(workspace, runner, image_rulesets):
         (base, "javascript.browser.security.insecure-innerhtml", "web/page.js"),
         (base, "python.lang.security.deserialization.avoid-pickle", "app.py"),
         (base, "rust.lang.security.args", "rs/main.rs"),
-        (base, "c.lang.security.insecure-use-gets-fn", "c/main.c"),
-        ("0xdea-semgrep-rules", "rules.c.raptor-insecure-api-gets", "c/main.c"),
-        ("0xdea-semgrep-rules", "rules.c.raptor-insecure-api-strcpy-strcat", "cpp/copy.cpp"),
     } <= found(result)
     languages = {finding.file: finding.language for finding in result.findings}
-    assert languages["web/server.ts"] == "TypeScript" and languages["cpp/copy.cpp"] == "C++"
+    assert languages["web/server.ts"] == "TypeScript" and languages["app.py"] == "Python"
 
 
 def test_image_contains_only_the_active_rule_sets(image_rulesets):

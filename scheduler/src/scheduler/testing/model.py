@@ -22,9 +22,9 @@ class Suite:
     `#[cfg(test)]` modules); they stay in the coverage.
     """
 
-    language: str  # "Python", "JavaScript/TypeScript", "Java", "C#", "Rust" or "C/C++"
+    language: str  # "Python", "JavaScript/TypeScript", "Java", "C#" or "Rust"
     root: str  # folder relative to the project, "." for the project folder
-    manager: str  # package manager or build tool, e.g. "Poetry", "npm", "Gradle", "NuGet", "Cargo", "CMake"
+    manager: str  # package manager or build tool, e.g. "Poetry", "npm", "Gradle", "NuGet", "Cargo"
     manifest: str  # file the suite was found by, relative to the project
     tests_found: bool = False
     frameworks: list[str] = field(default_factory=list)
@@ -57,7 +57,7 @@ class SuiteRun:
     suite: str  # Suite.label
     language: str
     state: str  # AFTER_STEP_2 or HEAD
-    tool: str  # e.g. "pytest", "cargo test", "dotnet test", "Maven", "Gradle", "Jest", "CTest"
+    tool: str  # e.g. "pytest", "cargo test", "dotnet test", "Maven", "Gradle", "Jest"
     status: Status
     version: str | None = None
     commands: list[CommandResult] = field(default_factory=list)
@@ -124,7 +124,7 @@ class CoverageRun:
 
     suite: str  # Suite.label
     language: str
-    tool: str  # e.g. "coverage.py", "JaCoCo", "coverlet", "cargo-llvm-cov", "gcovr"
+    tool: str  # e.g. "coverage.py", "JaCoCo", "coverlet", "cargo-llvm-cov"
     status: Status
     version: str | None = None
     commands: list[CommandResult] = field(default_factory=list)
@@ -205,7 +205,7 @@ class TestingResult:
 
     run_dir: Path | None
     suites: list[Suite] = field(default_factory=list)
-    # Languages of step 1 that have no suite, with the reason (e.g. no CMakeLists.txt).
+    # Languages of step 1 that have no suite, with the reason (e.g. no package manager).
     not_checked: dict[str, str] = field(default_factory=dict)
     runs: list[SuiteRun] = field(default_factory=list)  # after step 2: the result
     head_runs: list[SuiteRun] = field(default_factory=list)  # empty when step 2 changed nothing

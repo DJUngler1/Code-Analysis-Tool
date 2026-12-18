@@ -38,7 +38,6 @@ def summary(files):
     ("coverage-py.xml", "calc/__init__.py", (3, 6, 0, 2, "6-8")),  # coverage.py with branches
     ("llvm-cov.xml", "src/lib.rs", (8, 15, None, None, "11-13, 15, 17, 31, 35")),  # cargo-llvm-cov: no branches
     ("coverlet.xml", "Calc/Calculator.cs", (1, 7, 0, 2, "8-11, 13-14")),  # coverlet writes branch="True"
-    ("gcovr.xml", "src/calc.c", (2, 7, 0, 2, "5-7, 9-10")),
     ("vitest-cobertura.xml", "src/calc.js", (2, 2, None, None, "")),
     ("jest-cobertura.xml", "src/calc.cjs", (1, 1, None, None, "")),
     ("c8-cobertura.xml", "src/calc.js", (3, 3, 2, 2, "")),

@@ -369,29 +369,3 @@ def test_javascript_node_test_runner(runner, workspace):
     assert result.coverage[0].tool == "c8"
     assert covered(result) == {"src/calc.js": (3, 3, 2, 2, "")}
     keep(workspace, result.coverage[0], "cobertura-coverage.xml", "c8-cobertura.xml")
-
-
-# --- C and C++ ---
-
-
-def test_cpp_ctest(runner, workspace):
-    files = {
-        "vcpkg.json": '{"name": "calc", "version": "0.1.0", "dependencies": []}\n',
-        "CMakeLists.txt": ("cmake_minimum_required(VERSION 3.21)\nproject(calc C)\nenable_testing()\n"
-                           "add_library(calc src/calc.c)\nadd_executable(passes tests/passes.c)\n"
-                           "target_link_libraries(passes calc)\nadd_executable(fails tests/fails.c)\n"
-                           "add_test(NAME passes COMMAND passes)\nadd_test(NAME fails COMMAND fails)\n"),
-        "src/calc.c": ("int add(int a, int b) {\n    return a + b;\n}\n\n"
-                       "int sign(int x) {\n    if (x < 0) {\n        return -1;\n    }\n    return 1;\n}\n"),
-        "tests/passes.c": "int add(int a, int b);\nint main(void) { return add(1, 2) == 3 ? 0 : 1; }\n",
-        "tests/fails.c": '#include <assert.h>\nint main(void) { assert(1 + 1 == 3); return 0; }\n',
-    }
-    result = check(runner, workspace, files)
-    run = result.runs[0]
-    assert run.status is Status.OK, run.notes
-    assert outcomes(run) == {"passes": "passed", "fails": "failed"}  # Debug build: assert() is active
-    keep(workspace, run, "ctest-junit.xml", "ctest-junit.xml")
-    assert covered(result) == {"src/calc.c": (2, 7, 0, 2, "5-7, 9-10")}  # tests/ is test code, not counted
-    keep(workspace, result.coverage[0], "cobertura.xml", "gcovr.xml")
-    assert result.mutation[0].status is Status.SKIPPED
-    assert result.mutation[0].notes == ["mutation testing is not supported for C/C++"]

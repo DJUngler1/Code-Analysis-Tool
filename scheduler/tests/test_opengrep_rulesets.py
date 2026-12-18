@@ -23,12 +23,11 @@ def test_repository_config(tmp_path):
     load_config(REPOSITORY / "code-analysis.toml")  # the user's current choice is valid
     config = load_config(opengrep_config(tmp_path))
     assert [ruleset.name for ruleset in config.active] == list(DEFAULT_RULESETS)
-    opengrep_rules, oxdea = config.active
+    (opengrep_rules,) = config.active
     assert opengrep_rules.folders_for(["TypeScript"]) == ["javascript", "typescript"]
     assert opengrep_rules.folders_for(["JavaScript", "TypeScript"]) == ["javascript", "typescript"]
-    assert opengrep_rules.folders_for(["C++"]) == []  # no C++ rules in the fork of semgrep-rules
-    assert oxdea.folders_for(["C", "C++"]) == ["rules/c"]
-    assert str(oxdea.image_path("rules/c")) == "/opt/code-analysis/opengrep/rulesets/0xdea-semgrep-rules/rules/c"
+    assert opengrep_rules.folders_for(["C++"]) == []  # not a language of step 1 (since 2026-12-18)
+    assert str(opengrep_rules.image_path("python")) == "/opt/code-analysis/opengrep/rulesets/opengrep-rules/python"
 
 
 def test_every_defined_rule_set_can_be_activated(tmp_path):
@@ -45,16 +44,16 @@ def test_every_defined_rule_set_can_be_activated(tmp_path):
     ("text", "message"),
     [
         ("", "no rule set defined"),
-        (f'[opengrep.rulesets.a]\nrepository = "r"\ncommit = "{COMMIT}"\nfolders = {{ C = ["c"] }}\n',
+        (f'[opengrep.rulesets.a]\nrepository = "r"\ncommit = "{COMMIT}"\nfolders = {{ Java = ["java"] }}\n',
          "must list the active rule sets"),
         (f'[opengrep]\nactive = ["b"]\n[opengrep.rulesets.a]\nrepository = "r"\ncommit = "{COMMIT}"\n'
-         'folders = { C = ["c"] }\n', "unknown rule set(s) in [opengrep] active: b (defined: a)"),
+         'folders = { Java = ["java"] }\n', "unknown rule set(s) in [opengrep] active: b (defined: a)"),
         ('[opengrep]\nactive = ["a"]\n[opengrep.rulesets.a]\nrepository = "r"\ncommit = "main"\n'
-         'folders = { C = ["c"] }\n', "full 40-character commit hash"),
+         'folders = { Java = ["java"] }\n', "full 40-character commit hash"),
         (f'[opengrep]\nactive = ["a"]\n[opengrep.rulesets.a]\nrepository = "r"\ncommit = "{COMMIT}"\n'
          'folders = { Go = ["go"] }\n', "unknown language 'Go'"),
         (f'[opengrep]\nactive = ["a"]\n[opengrep.rulesets.a]\nrepository = "r"\ncommit = "{COMMIT}"\n'
-         'folders = { C = ["../c"] }\n', "must stay inside the repository"),
+         'folders = { Java = ["../java"] }\n', "must stay inside the repository"),
         ("[opengrep\n", "is not valid TOML"),
     ],
 )
@@ -85,7 +84,7 @@ def test_build_script_accepts_the_repository_config(tmp_path):
     assert "semgrep-rules" not in module.active_rulesets(config)
     with pytest.raises(ValueError, match="unknown rule set"):
         module.active_rulesets({"active": ["x"], "rulesets": {}})
-    assert module.check_definition("x", {"repository": "r", "commit": "main", "folders": {"C": ["c"]}})
+    assert module.check_definition("x", {"repository": "r", "commit": "main", "folders": {"Java": ["java"]}})
     assert module.is_rule_file(Path("python/flask/a.yaml"))
     assert not module.is_rule_file(Path("python/flask/a.test.yaml"))
     assert not module.is_rule_file(Path("python/flask/a.py"))

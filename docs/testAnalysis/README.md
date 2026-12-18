@@ -25,9 +25,8 @@ A **test suite** is the set of tests of one build unit. The units come from the 
 | Java | Top-most Maven or Gradle build | Maven, Gradle |
 | C# | Test project (`.csproj`, see below) | NuGet |
 | Rust | Top-most `Cargo.toml` (the workspace) | Cargo |
-| C, C++ | `CMakeLists.txt` in the project folder | CMake |
 
-A language without a package manager is not checked. The same applies to C/C++ without a `CMakeLists.txt` in the project folder.
+A language without a package manager is not checked.
 
 ### How tests are recognised
 
@@ -40,7 +39,6 @@ Each language uses the default conventions of its test frameworks:
 | Java | `.java` files that import JUnit or TestNG and have a test (`@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`, or `extends TestCase`), in any folder | JUnit Jupiter, JUnit 4, JUnit 3, TestNG (from the imports) |
 | C# | `.cs` files of a test project with `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestMethod]`, `[TestClass]`, `[TestFixture]`, … | xUnit, NUnit, MSTest, TUnit (from the package references) |
 | Rust | Integration tests: files in a crate's `tests/` folder with `#[test]` (also `#[tokio::test]` and similar, `#[rstest]`, `#[test_case]`). Unit tests: source files with such tests (usually `#[cfg(test)]` modules). Doctests: Rust code blocks in doc comments of library crates | libtest, doctests |
-| C, C++ | Files that include a test framework header (`gtest/`, `gmock/`, `catch2/`, `catch.hpp`, `doctest`, `boost/test/`, `CppUTest/`, `cmocka.h`, `unity.h`), or files in a `test/`, `tests/`, `unittest/` or `unittests/` folder | GoogleTest, Catch2, doctest, Boost.Test, CppUTest, cmocka, Unity (from the headers and from `conanfile.txt`/`conanfile.py`/`vcpkg.json`); `CTest` if none |
 
 **When a suite counts as tested:**
 
@@ -51,13 +49,11 @@ Each language uses the default conventions of its test frameworks:
 | Java | At least one test file |
 | C# | At least one test file in a test project |
 | Rust | At least one test, integration test or doctest |
-| C, C++ | `add_test`, `gtest_discover_tests`, `gtest_add_tests`, `catch_discover_tests` or `doctest_discover_tests` in a `CMakeLists.txt` or `*.cmake` file, and testing enabled with `enable_testing()` or `include(CTest)` |
 
 **Further rules:**
 - **pytest configuration:** pytest's own order applies: `pytest.toml`, `.pytest.toml`, `pytest.ini`, `.pytest.ini`, `pyproject.toml` (`[tool.pytest]` or `[tool.pytest.ini_options]`), `tox.ini` (`[pytest]`), `setup.cfg` (`[tool:pytest]`). The first match is used, and its `python_files` replace the defaults.
 - **npm placeholder:** the test script `npm init` writes (`echo "Error: no test specified" && exit 1`) is not a test.
 - **C# test project:** a `.csproj` with `<IsTestProject>true</IsTestProject>`, `Sdk="MSTest.Sdk"`, or a package reference to `Microsoft.NET.Test.Sdk`, xUnit, NUnit, MSTest or TUnit. `<IsTestProject>false</IsTestProject>` excludes it.
-- **C/C++ without registration:** test files without tests registered with CTest are noted. CTest cannot run them.
 
 **Notes for later steps:**
 - JavaScript tests with Playwright, Cypress or Karma run in a browser.
@@ -82,7 +78,6 @@ The tests of every suite with tests run in a container of the language's test im
 | Java | `test-java` | JDK 21, Maven 3.9.16, Gradle 9.9.1 |
 | C# | `test-dotnet` | .NET SDK 10.0.403 with the .NET and ASP.NET Core runtimes 8.0.34 and 9.0.23 |
 | Rust | `test-rust` | Rust 1.99.1 (full image with a C compiler and OpenSSL headers) |
-| C, C++ | `test-cpp` | clang 22, CMake/CTest 3.31.6, Ninja, Conan 2.34.0, vcpkg 2026.10.16 |
 
 npm is pinned in `test-node` and `lint-node` instead of the npm 10.9.9 that comes with Node.js 22.23.4. Without a lock file, npm 10.9.9 crashes on some optional peer dependencies ("Cannot read properties of null (reading 'edgesOut')"), e.g. for `vitest@5.1.0` since Vitest 5.1.1 was published; npm 11 resolves them. With a lock file (`npm ci`) both versions work.
 
@@ -101,7 +96,6 @@ The tests execute the project's code. Each suite therefore runs in two phases:
 | Java (Gradle) | An init script resolves the external dependencies of every configuration of every project and lists the `test` tasks of the Java projects | `gradle --offline --continue <test tasks>`; Android projects are left out (their unit tests need the Android SDK) | JUnit XML (`build/test-results/`) |
 | C# | `dotnet restore <test project>` | `dotnet test <test project> --no-restore --logger "trx;LogFilePrefix=results"` | TRX |
 | Rust | `cargo fetch` (runs no build scripts) | `cargo test --workspace --no-fail-fast --offline` | libtest's text output |
-| C, C++ | Configure the CMake build in Debug: Conan (`conan install --build=missing -s build_type=Debug`) or vcpkg (its CMake toolchain) download and build the dependencies | `cmake --build`, then `ctest --output-junit … --output-on-failure` | JUnit XML |
 
 Projects with a Maven or Gradle wrapper (`mvnw`, `gradlew`) use it. Package caches (Maven repository, Gradle home, NuGet, Cargo, npm/Yarn/pnpm/Bun, uv/Poetry/PDM/pip) live in `step5-tests/cache/` during the run and are deleted afterwards.
 
@@ -158,7 +152,6 @@ One tool per language, the same for every project:
 | Java | JaCoCo 0.8.16 | Maven: `mvn -o org.jacoco:jacoco-maven-plugin:0.8.16:prepare-agent test org.jacoco:jacoco-maven-plugin:0.8.16:report`; Gradle: an init script applies the `jacoco` plugin (`toolVersion` 0.8.16, XML report, `ignoreFailures` for the tests), then `<test tasks> <jacocoTestReport tasks>` | yes | yes |
 | C# | coverlet 10.1.0 (`coverlet.collector`, added to the copy unless the test project has it) | `dotnet test … --collect "XPlat Code Coverage"` with `DOTNET_ROLL_FORWARD=LatestMajor`; Microsoft.Testing.Platform mode: not measured | yes | yes |
 | Rust | cargo-llvm-cov 0.9.1 (LLVM source-based coverage) | `cargo llvm-cov --workspace --ignore-run-fail --offline --cobertura` | yes | no (needs nightly); doctests not measured |
-| C, C++ | gcovr 8.8 with llvm-cov 22 | a second CMake build (Debug) with `--coverage`, CTest, then `gcovr --gcov-executable "llvm-cov-22 gcov" --cobertura` | yes | yes |
 
 Failing tests do not stop the measurement (`maven.test.failure.ignore`, `ignoreFailures`, `--ignore-run-fail`, `reportOnFailure`). There is no minimum coverage.
 
@@ -174,7 +167,7 @@ The coverage of a suite counts the source files of its language below its folder
 
 For C#, a suite is a test project: its source files are the C# files outside the test projects. Rust's source files with `#[cfg(test)]` modules count as source files, including those modules.
 
-Files of the report outside this list (e.g. test files, files outside the project) are left out. Source files without any coverage data were not loaded by any test; they are listed as `not_loaded` (for C/C++ only `.c`/`.cpp` files, not headers). Their lines are not counted, because only the tools know which lines are executable. JaCoCo reports every class of a tested module, also classes no test ran (with 0 covered lines); for Java, `not_loaded` are therefore the files of modules without a coverage report.
+Files of the report outside this list (e.g. test files, files outside the project) are left out. Source files without any coverage data were not loaded by any test; they are listed as `not_loaded`. Their lines are not counted, because only the tools know which lines are executable. JaCoCo reports every class of a tested module, also classes no test ran (with 0 covered lines); for Java, `not_loaded` are therefore the files of modules without a coverage report.
 
 Per file the result has the lines (executable lines and lines run by a test), the branches if the tool reports them, and the line numbers no test ran (`"6-8, 12"`). The rates in `summary.json` are covered / total over the files with data.
 
@@ -189,7 +182,6 @@ After the coverage, the tests of each suite are tested with mutants (small chang
 | Java | PIT 1.30.2 (with `pitest-junit5-plugin` 1.2.3 for JUnit Jupiter). Maven: `pitest-maven` added to `<build><plugins>` of the copy's `pom.xml`, `mvn -o test-compile org.pitest:pitest-maven:1.30.2:mutationCoverage`; Gradle: `gradle-pitest-plugin` 1.19.0 from an init script, the `pitest` task of each Java project | `targetClasses` (the classes of the files and their nested classes), `targetTests=*` | `skipFailingTests` |
 | C# | Stryker.NET 5.1.0, in the test project's folder; with several referenced projects the one with the most selected files (`--project`) | `--mutate **/<path>` | `--test-case-filter "FullyQualifiedName!=<test>&…"` |
 | Rust | cargo-mutants 27.1.0 | `--file <path>` | `-- -- --skip <test>` (passed to the test binaries) |
-| C, C++ | – | not supported (`skipped`) | – |
 
 Every tool uses its default mutators.
 
@@ -231,7 +223,7 @@ Each mutant has its file, line, the tool's mutator, the change (the tool's descr
 |---|---|
 | Tests found | Suite with `tests_found: true` |
 | No tests in a language | Suite(s) with `tests_found: false`; the language is listed under `languages_without_tests` and printed ("noted in the report") |
-| Language not checked | Listed under `languages_not_checked` with the reason (no package manager, or C/C++ without `CMakeLists.txt`) |
+| Language not checked | Listed under `languages_not_checked` with the reason (no package manager) |
 
 Status of a test run:
 
@@ -244,7 +236,7 @@ Status of a test run:
 
 Status of a coverage run: `ok` (report read), `partial` (time limit reached), `failed` (no report), `skipped` (the tests did not run, or no tool for the framework).
 
-Status of a mutation run: `ok` (report read), `partial` (time limit reached), `failed` (the tool wrote no report), `skipped` (the tests did not run, StrykerJS with failing tests, C/C++).
+Status of a mutation run: `ok` (report read), `partial` (time limit reached), `failed` (the tool wrote no report), `skipped` (the tests did not run, StrykerJS with failing tests).
 
 Step 5 is incomplete (exit code 8) if detection failed, `[tests]` in `code-analysis.toml` is invalid, Docker or a test image is missing, or a test, coverage or mutation run is `failed`.
 

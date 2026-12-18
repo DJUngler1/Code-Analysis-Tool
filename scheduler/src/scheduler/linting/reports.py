@@ -92,68 +92,6 @@ def parse_sarif(path: Path, *, language: str, tool: str, project: Path) -> Sarif
     return report
 
 
-# --- clang-tidy ---------------------------------------------------------------
-
-_CLANG_TIDY_FINDING = re.compile(
-    r"^(?P<file>.+?):(?P<line>\d+):(?P<column>\d+): (?P<severity>warning|error): (?P<message>.*) \[(?P<rule>[^\]\s]+)\]$"
-)
-_RUN_CLANG_TIDY_FILE = re.compile(r"^\[\s*\d+/\d+\]\[[^\]]*\] .*\s(?P<file>/\S+)$")
-_SUPPRESSED = re.compile(r"^Suppressed (?P<total>\d+) warnings \((?P<details>[^)]*)\)")
-_NOLINT = re.compile(r"(\d+) NOLINT")
-
-
-@dataclass
-class ClangTidyReport:
-    findings: list[Finding] = field(default_factory=list)
-    suppressed: int = 0
-    nolint: int = 0
-
-
-def parse_clang_tidy(
-    output: str, *, project: Path, directories: dict[str, Path] | None = None, default_dir: Path | None = None
-) -> ClangTidyReport:
-    """Findings from clang-tidy / run-clang-tidy output.
-
-    Relative paths in clang-tidy's messages are relative to the compile
-    command's directory. run-clang-tidy prints a line per translation unit
-    before its messages; `directories` maps those files to their directory.
-    """
-    report = ClangTidyReport()
-    seen: set[tuple[object, ...]] = set()
-    current = default_dir or project
-    for line in output.splitlines():
-        if header := _RUN_CLANG_TIDY_FILE.match(line):
-            current = (directories or {}).get(header.group("file"), Path(header.group("file")).parent)
-            continue
-        if suppressed := _SUPPRESSED.match(line):
-            report.suppressed += int(suppressed.group("total"))
-            report.nolint += sum(int(n) for n in _NOLINT.findall(suppressed.group("details")))
-            continue
-        match = _CLANG_TIDY_FINDING.match(line)
-        if not match:
-            continue
-        file = relative_file(match.group("file"), project, current)
-        if file is None:
-            continue  # system or third-party header
-        key = (file, match.group("line"), match.group("column"), match.group("rule"), match.group("message"))
-        if key in seen:
-            continue  # a header's finding is reported once per including file
-        seen.add(key)
-        report.findings.append(
-            Finding(
-                language="C/C++",
-                tool="clang-tidy",
-                rule=match.group("rule"),
-                severity=match.group("severity"),
-                message=match.group("message"),
-                file=file,
-                line=int(match.group("line")),
-                column=int(match.group("column")),
-            )
-        )
-    return report
-
-
 # --- Clippy ----------------------------------------------------------------------
 
 

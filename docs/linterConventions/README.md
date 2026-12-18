@@ -12,14 +12,13 @@ Each language uses the default style of an established formatter and linter, wit
 | Java | google-java-format, PMD | `java -jar google-java-format-<version>-all-deps.jar --replace <files>`, then a Maven/Gradle build of a copy and `pmd check … --use-version java-<project version> --aux-classpath=…` |
 | JavaScript, TypeScript | Biome | `biome check --write --config-path=<project>/.code-analysis-biome.json --vcs-use-ignore-file=true …` |
 | Python | Ruff | `ruff check --fix --isolated --target-version py3X`, then `ruff format --isolated --target-version py3X` |
-| C, C++ | clang-format, clang-tidy | `clang-format -i --style=…`, then `run-clang-tidy … -config=…` |
 | Rust | Clippy, rustfmt | `CLIPPY_CONF_DIR=<tool>/clippy cargo clippy --fix --allow-dirty --allow-no-vcs`, then `cargo fmt -- --config-path <tool>/rustfmt` |
 
 Each tool runs in a fresh container of its language image (`docker/linters/<language>/Dockerfile`, versions in [Versions](#versions)). Raw output and reports go to the run's output folder; The main [README](../../README.md) describes the results layout.
 
 **Which languages:** every supported language found in step 1, however small its share. A language's tools are skipped only if git knows none of its files (outside the folders listed below); Biome would otherwise format the project's JSON and CSS files without any JavaScript or TypeScript to check.
 
-**Files the formatters work on:** tools that take a file list (google-java-format, clang-format, clang-tidy) get the project's files known to git (tracked, or untracked but not ignored). Files in the folders step 1 skips are left out: hidden folders and `vendor/`, `third_party/`, `build/`, `dist/`, `target/`, `out/`, `bin/`, `obj/`, `node_modules/`, virtual environments.
+**Files the formatters work on:** tools that take a file list (google-java-format) get the project's files known to git (tracked, or untracked but not ignored). Files in the folders step 1 skips are left out: hidden folders and `vendor/`, `third_party/`, `build/`, `dist/`, `target/`, `out/`, `bin/`, `obj/`, `node_modules/`, virtual environments.
 
 ### Generated files
 
@@ -40,7 +39,7 @@ Generated files are neither formatted nor linted, and step 1 doesn't count them.
 4. **XML with a TypeScript extension:** Qt translation files (`.ts`), Tiled tilesets (`.tsx`).
 
 How each tool leaves them out:
-- **File-list tools** (clang-format, clang-tidy, google-java-format) don't get them.
+- **File-list tools** (google-java-format) don't get them.
 - **PMD** gets them with `--exclude-file-list`.
 - **Folder tools** (Biome, Ruff, Clippy, rustfmt, dotnet format) can't skip single files. After each of these tools, findings in generated files are dropped and changes to them are undone from a copy made before the first tool ran.
 
@@ -160,60 +159,6 @@ The tool reads the Java version from the project's build file:
 - **Python version:** `py3X` is the lower bound of `requires-python` in the project's `pyproject.toml` (or of Poetry's `python = "^3.x"`); for example, `>=3.8` becomes `py38`. Versions below 3.7 become `py37`, the lowest Ruff supports. If no version is found, or Ruff doesn't know the version, `--target-version` is left out and this is noted in the report.
 - **Exit codes:** `ruff check` exits with 1 when findings remain after the fixes; that is the normal case. `ruff format` exits with 2 when a file has a syntax error; that file stays unformatted and the status is `partial`.
 
-## C and C++
-
-### Formatter: clang-format
-
-The base is the LLVM style, with these changes:
-
-| Option | Value |
-|---|---|
-| `ColumnLimit` (line length) | 100 |
-| `IndentWidth` | 4 |
-| `AccessModifierOffset` | -4 |
-| `SortIncludes` | `false` |
-
-```bash
-clang-format -i --style="{BasedOnStyle: LLVM, ColumnLimit: 100, IndentWidth: 4, AccessModifierOffset: -4, SortIncludes: false}" <files>
-```
-
-The project's `.clang-format-ignore` files are hidden during the run.
-
-### Linter: clang-tidy
-
-clang-tidy runs after clang-format, without `--fix`. It only reports findings.
-
-C, and C++ before C++11:
-
-```bash
-run-clang-tidy -p <database> \
-  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,readability-*'}"
-```
-
-C++11 and later additionally enable `modernize-*`:
-
-```bash
-run-clang-tidy -p <database> \
-  -config="{Checks: '-*,bugprone-*,cert-*,clang-analyzer-*,performance-*,readability-*,modernize-*'}"
-```
-
-- **Language standard:** taken per file from the `-std=` flag in the compilation database. C files and C++ files with `c++98`/`c++03` get the first list; C++ files without a flag get the second, because clang's default is C++17. Each group gets its own database with only its entries, and `run-clang-tidy` (part of clang-tidy) runs it in parallel.
-- **Files:** only the project's own source files from the database; findings in system and third-party headers are dropped, and a header's finding is counted once even if several files include it.
-- **Output:** the tool stores stderr together with stdout, because they contain the counts of suppressed warnings (for example, `NOLINT`). The count goes into the report.
-
-### Compilation database
-
-clang-tidy needs the project's `compile_commands.json` (include paths, macros, language standard). The tool gets it in this order:
-
-1. **Existing file:** `compile_commands.json` in the project folder, in `build/` or in `cmake-build-*/`, if the files it lists exist (a database from another machine is not usable).
-2. **Generated:** if the project folder has a `CMakeLists.txt`, the tool runs CMake configure (no build) into `<output>/cpp-build/`, outside the project:
-   - **Conan** (`conanfile.txt`/`conanfile.py`): `conan profile detect`, `conan install … --build=missing` (adding the generators `CMakeDeps`/`CMakeToolchain` if the conanfile doesn't declare them), then CMake with `conan_toolchain.cmake`. The Conan cache lies in the build folder, because clang-tidy runs in a new container and needs the dependencies' headers at the paths in the database.
-   - **vcpkg** (`vcpkg.json`): CMake with the vcpkg toolchain file (manifest mode); vcpkg installs the dependencies into the build folder.
-   - Otherwise plain CMake configure.
-3. **None:** clang-tidy runs on each source file with default flags (`-std=c11` for C, `-std=c++17` for C++, `-I` for the project folder and every folder with header files). The report notes that the results are limited; missing headers show up as `clang-diagnostic-error` findings.
-
-When clang-tidy reports compiler errors, the status is `partial`.
-
 ## Rust
 
 - **Tools:** Clippy (linter), then rustfmt (formatter).
@@ -240,9 +185,6 @@ The analysed project's configuration files are always ignored:
 | Biome | `biome.json`, `biome.jsonc` (including nested ones) | files hidden during the run; the tool's own file is passed with `--config-path` |
 | Biome | `.editorconfig` | not read with the tool's configuration |
 | Ruff | `pyproject.toml` (`[tool.ruff]`), `ruff.toml`, `.ruff.toml` | `--isolated` |
-| clang-format | `.clang-format` | inline `--style` |
-| clang-format | `.clang-format-ignore` | file hidden during the run |
-| clang-tidy | `.clang-tidy` | `--config` |
 | Clippy | `clippy.toml`, `.clippy.toml` | `CLIPPY_CONF_DIR=<tool>/clippy` |
 | rustfmt | `rustfmt.toml` | `--config-path <tool>/rustfmt` |
 
@@ -254,13 +196,12 @@ Some project settings can't be ignored without editing project files:
 - analyzer settings in .NET project files (`<AnalysisMode>`, `<AnalysisLevel>`, `<EnforceCodeStyleInBuild>`) and analyzer packages (StyleCop, Roslynator, Sonar, Meziantou, NetAnalyzers) for dotnet format – noted in the report with the file;
 - `<NoWarn>` in .NET project files for the .NET analyzers: overriding it would also remove the SDK's own entries – noted in the report with the file;
 - the `[lints]` or `[workspace.lints]` table in `Cargo.toml` – noted in the report;
-- suppressions in the code itself, such as `// NOLINT`, `// NOPMD`, `# noqa` or `#[allow(...)]` – they belong to the code; only clang-tidy reports how many findings `NOLINT` suppressed.
+- suppressions in the code itself, such as `// NOPMD`, `# noqa` or `#[allow(...)]` – they belong to the code.
 
 ## Versions
 
 | Tool | Version | Image (`docker/linters/…`) |
 |---|---|---|
-| clang-format, clang-tidy | 22.1.8 | `cpp`: `debian:trixie-slim`, with CMake 3.31.6, Conan 2.34.0, vcpkg 2026.10.16 |
 | .NET SDK (`dotnet format`, .NET analyzers) | 10.0.403 | `dotnet`: `mcr.microsoft.com/dotnet/sdk:10.0.403` |
 | Java build for PMD (Maven, Gradle) | Maven 3.9.16, Gradle 9.9.1, JDK 21 | `docker/tests/java`: `eclipse-temurin:21-jdk-noble` (the image of step 5) |
 | google-java-format | 2.0.0 | `java`: `eclipse-temurin:27-jdk` (the newest JDK) |

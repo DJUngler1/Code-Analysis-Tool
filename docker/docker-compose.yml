@@ -44,8 +44,6 @@ services:
       SONARQUBE_URL: http://sonarqube:9000
       # Without it, step 3 reports SonarQube as failed (see docker/.env.example).
       SONARQUBE_ADMIN_PASSWORD: ${SONARQUBE_ADMIN_PASSWORD:-}
-      # Optional (step 4): token for `conan audit` (free registration at audit.conan.io).
-      CONAN_AUDIT_TOKEN: ${CONAN_AUDIT_TOKEN:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     volumes:
       # Mounted read-write at the same absolute path as on the host, so host
@@ -85,10 +83,6 @@ services:
   # Linter/formatter images (step 2), one per language. Only built, never
   # started by compose: the scheduler runs them per tool call.
   # Definition of the tools: docs/linterConventions/README.md
-  lint-cpp:
-    profiles: ["tools"]
-    build: linters/cpp
-    image: code-analysis/lint-cpp:latest
   lint-dotnet:
     profiles: ["tools"]
     build: linters/dotnet
@@ -120,12 +114,11 @@ services:
       dockerfile: docker/static-analysis/opengrep/Dockerfile
     image: code-analysis/opengrep:latest
 
-  # SonarQube Community Build (step 3) with the community plugin for C/C++.
+  # SonarQube Community Build (step 3), the official image without plugins.
   # Keeps running after `up`: the scheduler sends each analysis to it, and the
   # web interface shows the results (only reachable from this machine).
   sonarqube:
-    build: static-analysis/sonarqube
-    image: code-analysis/sonarqube:latest
+    image: sonarqube:26.9.0.129388-community
     container_name: code-analysis-sonarqube
     depends_on:
       sonarqube-db:
@@ -135,8 +128,8 @@ services:
       SONAR_JDBC_USERNAME: sonar
       SONAR_JDBC_PASSWORD: ${SONARQUBE_DB_PASSWORD:?Set SONARQUBE_DB_PASSWORD in docker/.env (see docker/.env.example)}
     volumes:
-      # Analyses and history. No volume for extensions/: the plugins come with
-      # the image, and a volume would keep old plugins after an update.
+      # Analyses and history. No volume for extensions/: plugins would come
+      # with the image, and a volume would keep old plugins after an update.
       - sonarqube-data:/opt/sonarqube/data
       - sonarqube-logs:/opt/sonarqube/logs
     ports:
@@ -181,7 +174,7 @@ services:
 
   # Dependency checks (step 4). OSV-Scanner (official image, pinned) and the
   # Python package manager tools; the other ecosystems use the images of
-  # step 2 (npm/Yarn/pnpm/Bun, cargo-audit, dotnet, Conan) and sonar-scanner
+  # step 2 (npm/Yarn/pnpm/Bun, cargo-audit, dotnet) and sonar-scanner
   # (Gradle). Definition: docs/dependencyAudit/README.md
   osv-scanner:
     profiles: ["tools"]
@@ -194,10 +187,6 @@ services:
 
   # Test images (step 5), one per language: install the project, run its tests.
   # Definition: docs/testAnalysis/README.md
-  test-cpp:
-    profiles: ["tools"]
-    build: tests/cpp
-    image: code-analysis/test-cpp:latest
   test-dotnet:
     profiles: ["tools"]
     build: tests/dotnet

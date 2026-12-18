@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scheduler.acceptance import AcceptanceResult
-from scheduler.acceptance.languages import EXTENSION_TO_LANGUAGE, header_language
+from scheduler.acceptance.languages import EXTENSION_TO_LANGUAGE
 from scheduler.config import Settings
 from scheduler.linting.docker import ToolRunner
 from scheduler.static_analysis.sonar_api import SonarApi
@@ -41,11 +41,7 @@ class AnalysisContext:
 
 
 def language_of(file: str | None, project: Path) -> str | None:
-    """Language of step 1 for a file, from its extension (".h": by content)."""
+    """Language of step 1 for a file, from its extension."""
     if file is None:
         return None
-    suffix = Path(file).suffix.lower()
-    if suffix == ".h":
-        path = project / file
-        return header_language(path) if path.is_file() else "C/C++"
-    return EXTENSION_TO_LANGUAGE.get(suffix)
+    return EXTENSION_TO_LANGUAGE.get(Path(file).suffix.lower())

@@ -31,10 +31,11 @@ def test_primary_is_largest_language_and_others_are_reported(make_project):
 
 
 def test_every_language_counts_however_small_its_share(make_project):
-    # libgdx: one C file next to a large Java and C++ code base.
-    report = detect(make_project, {"A.java": "x" * 65_000, "b.cpp": "x" * 34_000, "c.c": "x" * 130})
+    # libgdx: one C file next to a large Java and C++ code base; C and C++ are not supported (since 2026-12-18).
+    report = detect(make_project, {"A.java": "x" * 65_000, "b.cpp": "x" * 34_000, "c.c": "x" * 130, "d.py": "x" * 50})
     assert report.primary == "Java"
-    assert report.supported_others == ("C++", "C")
+    assert report.supported_others == ("Python",)
+    assert report.unsupported_others == ("C++", "C")
     assert report.share("C") < 0.01
 
 
@@ -73,28 +74,10 @@ def test_empty_files_do_not_count(make_project):
     assert detect(make_project, {"pkg/__init__.py": ""}).primary is None
 
 
-def test_each_header_is_decided_by_its_content(make_project):
-    # libgdx: plain C headers next to C++ headers and sources.
-    report = detect(
-        make_project,
-        {
-            "jni/a.cpp": "x" * 100,
-            "jni/plain.h": "#ifndef PLAIN_H\n#define PLAIN_H\nint add(int a, int b);\n#endif\n",
-            "jni/vec.h": "#include <vector>\nstd::vector<int> values();\n",
-            "jni/shape.h": "class Shape {\npublic:\n  virtual ~Shape();\n};\n",
-            "jni/view.h": "#import <Foundation/Foundation.h>\n@interface View : NSObject\n@end\n",
-        },
-    )
-    assert report.bytes_by_language["C"] == len("#ifndef PLAIN_H\n#define PLAIN_H\nint add(int a, int b);\n#endif\n")
-    assert report.bytes_by_language["C++"] == 100 + len("#include <vector>\nstd::vector<int> values();\n") + len(
-        "class Shape {\npublic:\n  virtual ~Shape();\n};\n"
-    )
-    assert "Objective-C" in report.bytes_by_language
-
-
-def test_headers_without_cpp_features_are_c(make_project):
+def test_headers_count_as_c(make_project):
     report = detect(make_project, {"src/a.h": "x" * 1000, "src/a.c": "x" * 100})
     assert report.bytes_by_language == {"C": 1100}
+    assert not report.primary_supported
 
 
 def test_dependencies_and_build_output_are_ignored(make_project):

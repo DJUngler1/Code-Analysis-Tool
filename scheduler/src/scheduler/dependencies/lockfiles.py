@@ -22,7 +22,6 @@ from scheduler.linting.session import last_lines, slug
 NODE_IMAGE = "code-analysis/lint-node:latest"
 RUST_IMAGE = "code-analysis/lint-rust:latest"
 DOTNET_IMAGE = "code-analysis/lint-dotnet:latest"
-CPP_IMAGE = "code-analysis/lint-cpp:latest"
 JAVA_IMAGE = "code-analysis/sonar-scanner:latest"  # JDK 21 and Gradle
 PYTHON_IMAGE = "code-analysis/audit-python:latest"
 LOCKFILES_DIR = "lockfiles"
@@ -71,7 +70,6 @@ AUDIT_TOOLS = {
     "npm": "npm audit", "Yarn": "yarn audit", "pnpm": "pnpm audit", "Bun": "bun audit",
     "Cargo": "cargo audit", "NuGet": "dotnet package list --vulnerable",
     "pip": "pip-audit", "Poetry": "pip-audit", "uv": "pip-audit", "PDM": "pip-audit", "Pipenv": "pip-audit",
-    "Conan": "conan audit",
 }
 
 
@@ -114,22 +112,20 @@ def units(ctx: DependencyContext) -> list[Unit]:
     return found
 
 
-def prepare_lockfiles(ctx: DependencyContext, conan_token: bool) -> list[Coverage]:
+def prepare_lockfiles(ctx: DependencyContext) -> list[Coverage]:
     """Check each unit, generate missing lock files in the copy; returns the coverage."""
     coverage: list[Coverage] = []
     for index, unit in enumerate(units(ctx), start=1):
-        entry = _coverage(ctx, unit, conan_token)
+        entry = _coverage(ctx, unit)
         if entry.lockfile_state == "missing":
             _generate(ctx, unit, entry, index)
         coverage.append(entry)
     return coverage
 
 
-def _coverage(ctx: DependencyContext, unit: Unit, conan_token: bool) -> Coverage:
+def _coverage(ctx: DependencyContext, unit: Unit) -> Coverage:
     manager, folder = unit.manager, unit.folder
     audit = AUDIT_TOOLS.get(manager)
-    if manager == "Conan" and not conan_token:
-        audit = None
     entry = Coverage(manager, unit.manifest.as_posix(), None, "missing", True, audit)
     if manager in NODE_LOCKFILES:
         lockfile = _existing(ctx.workspace, folder, NODE_LOCKFILES[manager])
@@ -141,10 +137,6 @@ def _coverage(ctx: DependencyContext, unit: Unit, conan_token: bool) -> Coverage
         _set_lockfile(entry, _existing(ctx.workspace, folder, ("Cargo.lock",)), folder / "Cargo.lock")
     elif manager == "Gradle":
         _set_lockfile(entry, _existing(ctx.workspace, folder, ("gradle.lockfile",)), folder / "gradle.lockfile")
-    elif manager == "Conan":
-        _set_lockfile(entry, _existing(ctx.workspace, folder, ("conan.lock",)), folder / "conan.lock")
-        entry.notes.append("the OSV database has no ConanCenter ecosystem: OSV-Scanner reads conan.lock "
-                           "but finds no vulnerabilities for Conan packages")
     elif manager in PYTHON_LOCKFILES:
         _set_lockfile(entry, _existing(ctx.workspace, folder, (PYTHON_LOCKFILES[manager],)),
                       folder / PYTHON_LOCKFILES[manager])
@@ -166,7 +158,7 @@ def _coverage(ctx: DependencyContext, unit: Unit, conan_token: bool) -> Coverage
         else:
             entry.lockfile_state, entry.osv = "not supported", False
             entry.notes.append(f"OSV-Scanner can't read {unit.manifest.name}; pip-audit resolves it")
-    else:  # vcpkg, Conda
+    else:  # Conda
         entry.lockfile_state, entry.osv, entry.audit = "not supported", False, None
         entry.notes.append(f"neither OSV-Scanner nor an audit covers {manager}")
     return entry
@@ -238,8 +230,6 @@ def _lock_command(ctx: DependencyContext, unit: Unit) -> tuple[list[str] | None,
         launcher = ["sh", "./gradlew"] if (directory / "gradlew").is_file() else ["gradle"]
         return [*launcher, "--no-daemon", "-q", "--init-script", str(script), "codeAnalysisLock", "--write-locks"], \
             JAVA_IMAGE
-    if manager == "Conan":
-        return ["sh", "-c", "conan profile detect >/dev/null 2>&1; conan lock create ."], CPP_IMAGE
     if manager == "Poetry":
         return ["poetry", "lock", "--no-interaction"], PYTHON_IMAGE
     if manager == "Pipenv":
@@ -248,8 +238,8 @@ def _lock_command(ctx: DependencyContext, unit: Unit) -> tuple[list[str] | None,
 
 
 def _lockfiles_in(workspace: Path) -> set[Path]:
-    names = {"package-lock.json", "Cargo.lock", "packages.lock.json", "gradle.lockfile", "conan.lock",
-             "poetry.lock", "Pipfile.lock"}
+    names = {"package-lock.json", "Cargo.lock", "packages.lock.json", "gradle.lockfile", "poetry.lock",
+             "Pipfile.lock"}
     return {path.relative_to(workspace) for path in workspace.rglob("*")
             if path.name in names and ".git" not in path.parts and "node_modules" not in path.parts}
 

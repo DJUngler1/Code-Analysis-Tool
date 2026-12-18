@@ -22,7 +22,7 @@ from types import ModuleType
 from scheduler.linting.model import Status
 from scheduler.linting.session import slug
 from scheduler.testing.context import Job, TestContext
-from scheduler.testing.languages import cpp, csharp, java, javascript, python, rust
+from scheduler.testing.languages import csharp, java, javascript, python, rust
 from scheduler.testing.model import (
     AFTER_STEP_2,
     HEAD,
@@ -43,7 +43,6 @@ LANGUAGE_MODULES: dict[str, ModuleType] = {
     "Java": java,
     "C#": csharp,
     "Rust": rust,
-    "C/C++": cpp,
 }
 MISSING = "missing"  # a test that did not run in one of the states
 

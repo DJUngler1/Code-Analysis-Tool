@@ -18,7 +18,6 @@ IMAGE_VERSIONS = {
     "opengrep": "1.33.1",
     "ruleset:opengrep-rules": "f1d2b562b414783763fd02a6ed2736eaed622efa",
     "ruleset:semgrep-rules": "a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2",
-    "ruleset:0xdea-semgrep-rules": "b9942606d3543e3145a95332e6543fb79a01af00",
 }
 
 
@@ -57,7 +56,8 @@ def settings(tmp_path: Path, config_file: Path) -> Settings:
                     output_dir=tmp_path / "results", config_file=config_file)
 
 
-def python_and_cpp_project(make_project) -> Path:
+def python_project(make_project) -> Path:
+    # The C files are not supported (since 2026-12-18); the recorded report still covers them.
     project = make_project({
         "requirements.txt": "flask\n",
         "src/app.py": "import subprocess\n" * 20,
@@ -69,7 +69,7 @@ def python_and_cpp_project(make_project) -> Path:
 
 
 def analyse(project: Path, tmp_path: Path, runner, config_file: Path | None = None):
-    """OpenGrep only (SonarQube: test_sonarqube.py), with opengrep-rules and 0xdea active by default."""
+    """OpenGrep only (SonarQube: test_sonarqube.py), with opengrep-rules active by default."""
     config_file = config_file or opengrep_config(tmp_path / "config")
     return run_static_analysis(run_acceptance(project), settings(tmp_path, config_file), tmp_path / "run",
                                runner=runner, now=lambda: NOW, out=lambda _: None, tools=["OpenGrep"])
@@ -77,7 +77,7 @@ def analyse(project: Path, tmp_path: Path, runner, config_file: Path | None = No
 
 @requires_git
 def test_opengrep_run(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
+    project = python_project(make_project)
     runner = FakeRunner(FIXTURE.read_text())
     result = analyse(project, tmp_path, runner)
 
@@ -91,9 +91,7 @@ def test_opengrep_run(make_project, tmp_path):
     configs = [command[i + 1] for i, arg in enumerate(command) if arg == "--config"]
     # Folders of the project's languages, in the order of the config file.
     assert configs == [
-        "/opt/code-analysis/opengrep/rulesets/opengrep-rules/c",
         "/opt/code-analysis/opengrep/rulesets/opengrep-rules/python",
-        "/opt/code-analysis/opengrep/rulesets/0xdea-semgrep-rules/rules/c",
     ]
     assert "--taint-intrafile" in command and "--disable-version-check" in command
     assert command[-1] == "." and call["workdir"] == project
@@ -107,19 +105,19 @@ def test_opengrep_run(make_project, tmp_path):
     step = tmp_path / "run" / "step3-static-analysis"
     summary = json.loads((step / "summary.json").read_text())
     tool = summary["tools"][0]
-    assert summary["complete"] is True and summary["languages"] == ["Python", "C", "C++"]
+    assert summary["complete"] is True and summary["languages"] == ["Python"]
     assert tool["status"] == "partial" and tool["findings_by_category"] == {"security": 6}
-    assert [entry["name"] for entry in tool["rulesets"]] == ["opengrep-rules", "0xdea-semgrep-rules"]
-    assert tool["rulesets"][0]["folders"] == ["c", "python"]
+    assert [entry["name"] for entry in tool["rulesets"]] == ["opengrep-rules"]
+    assert tool["rulesets"][0]["folders"] == ["python"]
     assert "native/broken.c (Syntax error)" in tool["notes"][0]
     findings = json.loads((step / "findings.json").read_text())
-    assert {finding["ruleset"] for finding in findings} == {"opengrep-rules", "0xdea-semgrep-rules"}
+    assert {finding["ruleset"] for finding in findings} == {"opengrep-rules", None}
     assert (step / "opengrep" / "opengrep.stdout.txt").read_text() == "text report"
 
 
 @requires_git
 def test_image_with_another_commit_of_a_rule_set(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
+    project = python_project(make_project)
     versions = {**IMAGE_VERSIONS, "ruleset:opengrep-rules": "0" * 40}
     runner = FakeRunner(None, versions=versions)
     result = analyse(project, tmp_path, runner)
@@ -133,8 +131,8 @@ def test_image_with_another_commit_of_a_rule_set(make_project, tmp_path):
 @requires_git
 def test_activated_rule_set_that_was_not_downloaded(make_project, tmp_path):
     # The default image only contains the rule sets active at build time.
-    project = python_and_cpp_project(make_project)
-    config_file = opengrep_config(tmp_path / "switched", ("semgrep-rules", "0xdea-semgrep-rules"))
+    project = python_project(make_project)
+    config_file = opengrep_config(tmp_path / "switched", ("semgrep-rules",))
     versions = {key: value for key, value in IMAGE_VERSIONS.items() if key != "ruleset:semgrep-rules"}
     runner = FakeRunner(None, versions=versions)
     result = analyse(project, tmp_path, runner, config_file)
@@ -146,31 +144,34 @@ def test_activated_rule_set_that_was_not_downloaded(make_project, tmp_path):
 
 @requires_git
 def test_switching_to_semgrep_rules(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
-    config_file = opengrep_config(tmp_path / "switched", ("semgrep-rules", "0xdea-semgrep-rules"))
+    project = python_project(make_project)
+    config_file = opengrep_config(tmp_path / "switched", ("semgrep-rules",))
     runner = FakeRunner(json.dumps({"results": [], "errors": [], "paths": {"scanned": []}}))
     result = analyse(project, tmp_path, runner, config_file)
     assert result.tool_runs[0].status is Status.OK
     assert "/opt/code-analysis/opengrep/rulesets/semgrep-rules/python" in runner.calls[0]["command"]
-    assert [entry["name"] for entry in result.tool_runs[0].rulesets] == ["semgrep-rules", "0xdea-semgrep-rules"]
+    assert [entry["name"] for entry in result.tool_runs[0].rulesets] == ["semgrep-rules"]
 
 
 @requires_git
 def test_language_without_rules_is_noted(make_project, tmp_path):
-    project = make_project({"conanfile.txt": "[requires]\n", "main.cpp": "int main() {}\n"})
+    project = make_project({"requirements.txt": "flask\n", "app.py": "x = 1\n", "Cargo.toml": "",
+                            "a.rs": "fn a() {}\n" * 5})  # Rust is the primary language
     commit_all(project)
     config_file = opengrep_config(tmp_path / "only-opengrep-rules", ("opengrep-rules",))
+    text = config_file.read_text().replace('Python = ["python"]\nRust = ["rust"]', "", 1)
+    config_file.write_text(text)
     runner = FakeRunner(None)
     result = analyse(project, tmp_path, runner, config_file)
     (run,) = result.tool_runs
     assert run.status is Status.SKIPPED and runner.calls == []
-    assert run.notes == ["no rules for C++ in the active rule sets (opengrep-rules)"]
+    assert run.notes == ["no rules for Rust, Python in the active rule sets (opengrep-rules)"]
     assert result.complete
 
 
 @requires_git
 def test_opengrep_fails(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
+    project = python_project(make_project)
     report = json.dumps({"results": [], "errors": [{"type": "Rule parse error", "message": "bad rule\nmore"}]})
     result = analyse(project, tmp_path, FakeRunner(report, exit_code=2))
     (run,) = result.tool_runs
@@ -181,14 +182,14 @@ def test_opengrep_fails(make_project, tmp_path):
 
 @requires_git
 def test_missing_report_fails(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
+    project = python_project(make_project)
     result = analyse(project, tmp_path, FakeRunner(None))
     assert result.tool_runs[0].status is Status.FAILED
 
 
 @requires_git
 def test_invalid_config_and_docker_errors(make_project, tmp_path):
-    project = python_and_cpp_project(make_project)
+    project = python_project(make_project)
     # A configuration problem stops only OpenGrep, not the step (SonarQube still runs).
     result = analyse(project, tmp_path, FakeRunner(None), config_file=tmp_path / "code-analysis.toml")
     (run,) = result.tool_runs

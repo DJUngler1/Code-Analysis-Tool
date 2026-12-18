@@ -148,7 +148,7 @@ One finding per group is kept: the most precise one (with CWE, smallest range; f
   - **Left out:** calls with more than 3 possible targets, calls whose target the code does not name, and code outside the project (libraries, the JDK).
   - Without a function around the finding, or in another language: the lines as with `"lines"`.
   - **Limits:** The structure comes from heuristics, not from a compiler. Functions are found by braces (in Python by indentation) and calls by `name(`. Overloads, types that only follow from assignments, and callers of the finding's function are not resolved. If an interface has several implementations, the excerpt shows all of them, because only the running program knows which one is used.
-  - **Languages:** Java, Kotlin, Scala, Groovy, JavaScript/TypeScript, C/C++, C#, Rust, Go, Swift and Python. The index of functions is built once per language family when it is first needed. It covers at most 20,000 files and leaves out vendored and build folders.
+  - **Languages:** Java, Kotlin, Scala, Groovy, JavaScript/TypeScript, C#, Rust, Go, Swift and Python. The index of functions is built once per language family when it is first needed. It covers at most 20,000 files and leaves out vendored and build folders.
 
 Measured on the OWASP Benchmark for Java (2,513 security findings in test cases, without comments). In 1,598 of them, the logic that makes a case safe or not is in a helper method below the finding:
 

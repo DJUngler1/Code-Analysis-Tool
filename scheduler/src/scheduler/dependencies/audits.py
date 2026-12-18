@@ -1,8 +1,8 @@
 """Stage 2: the audit of each package manager, with a parser for its JSON output.
 
 Built-in audits (npm, Yarn, pnpm, Bun, .NET) or the official tool of the
-ecosystem (cargo-audit by RustSec, pip-audit by PyPA, conan audit with a token).
-Maven, Gradle, vcpkg and Conda have no audit of their own.
+ecosystem (cargo-audit by RustSec, pip-audit by PyPA).
+Maven, Gradle and Conda have no audit of their own.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 
 from scheduler.dependencies.context import DependencyContext
 from scheduler.dependencies.lockfiles import (
-    CPP_IMAGE, DOTNET_IMAGE, NODE_IMAGE, PYTHON_IMAGE, RUST_IMAGE, Unit, units,
+    DOTNET_IMAGE, NODE_IMAGE, PYTHON_IMAGE, RUST_IMAGE, Unit, units,
 )
 from scheduler.dependencies.model import (
     Coverage, DependencyFinding, DependencyRun, severity_from_cvss, severity_from_label,
@@ -38,20 +38,20 @@ class AuditJob:
     env: Mapping[str, str] | None = None
 
 
-def plan_audits(ctx: DependencyContext, coverage: list[Coverage], conan_token: str | None) -> list[AuditJob]:
+def plan_audits(ctx: DependencyContext, coverage: list[Coverage]) -> list[AuditJob]:
     states = {(entry.manager, entry.manifest): entry for entry in coverage}
     jobs: list[AuditJob] = []
     for unit in units(ctx):
         entry = states.get((unit.manager, unit.manifest.as_posix()))
         if entry is None or entry.audit is None:
             continue
-        job = _job(unit, entry, conan_token)
+        job = _job(unit, entry)
         if job is not None:
             jobs.append(job)
     return jobs
 
 
-def _job(unit: Unit, entry: Coverage, conan_token: str | None) -> AuditJob | None:
+def _job(unit: Unit, entry: Coverage) -> AuditJob | None:
     manager = unit.manager
     if manager == "npm":
         return AuditJob(unit, "npm audit", NODE_IMAGE, ["npm", "audit", "--json"], parse_npm, (0, 1))
@@ -74,11 +74,6 @@ def _job(unit: Unit, entry: Coverage, conan_token: str | None) -> AuditJob | Non
     if manager in ("pip", "Poetry", "uv", "PDM", "Pipenv"):
         return AuditJob(unit, "pip-audit", PYTHON_IMAGE, ["sh", "-c", _pip_audit_script(unit)], parse_pip_audit,
                         (0, 1))
-    if manager == "Conan" and conan_token:
-        script = ('conan audit provider auth conancenter --token="$CONAN_AUDIT_TOKEN" >&2 && '
-                  "conan audit scan . --format=json")
-        return AuditJob(unit, "conan audit", CPP_IMAGE, ["sh", "-c", script], parse_conan, (0, 1),
-                        env={"CONAN_AUDIT_TOKEN": conan_token})
     return None
 
 
@@ -296,24 +291,3 @@ def parse_pip_audit(stdout: str, manifest: str) -> list[DependencyFinding]:
             ))
     return findings
 
-
-def parse_conan(stdout: str, manifest: str) -> list[DependencyFinding]:
-    """`conan audit scan --format=json`, structure taken from Conan's formatter (untested: needs a token)."""
-    data = json.loads(stdout)
-    findings: list[DependencyFinding] = []
-    for reference, info in data.get("data", {}).items():
-        package, _, version = str(reference).partition("/")
-        for edge in info.get("vulnerabilities", {}).get("edges", []):
-            node = edge.get("node", {})
-            fixed = [fix.get("version") for fix_edge in node.get("vulnerablePackages", {}).get("edges", [])
-                     for fix in fix_edge.get("node", {}).get("fixVersions", [])]
-            score = node.get("cvss", {}).get("preferredBaseScore") if isinstance(node.get("cvss"), Mapping) else None
-            findings.append(DependencyFinding(
-                tool="conan audit", ecosystem="ConanCenter", package=package, version=version.split("#")[0] or None,
-                id=str(node.get("name")), severity=severity_from_label(node.get("severity")),
-                cvss_score=float(score) if isinstance(score, (int, float)) else None,
-                summary=str(node.get("description") or "").strip().split("\n")[0][:300],
-                fixed_versions=tuple(str(version) for version in fixed if version),
-                url=(node.get("references") or [None])[0], manifest=manifest,
-            ))
-    return findings

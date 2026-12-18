@@ -77,14 +77,13 @@ def run_dependencies(
 
     try:
         prepare_workspace(acceptance.project, workspace)
-        token = settings.conan_audit_token
-        result.coverage = lockfiles.prepare_lockfiles(ctx, conan_token=bool(token))
+        result.coverage = lockfiles.prepare_lockfiles(ctx)
         managers = {}
         for entry in result.coverage:  # manifest and lock files -> package manager
             for path in (entry.manifest, *(entry.lockfile or "").split(", ")):
                 if path:
                     managers[path] = entry.manager
-        jobs = audits.plan_audits(ctx, result.coverage, token)
+        jobs = audits.plan_audits(ctx, result.coverage)
         tasks: list[tuple[str, Callable[[], DependencyRun]]] = [("OSV-Scanner", lambda: osv.run_osv(ctx, managers))]
         for index, job in enumerate(jobs, start=1):
             tasks.append((f"{job.tool.split(' --')[0]} ({job.unit.manifest.as_posix()})",
@@ -93,9 +92,6 @@ def run_dependencies(
             futures = [pool.submit(_run_tool, ctx, label, body) for label, body in tasks]
             result.tool_runs = [future.result() for future in futures]
         add_osv_details(result.tool_runs)
-        for entry in result.coverage:
-            if entry.manager == "Conan" and entry.audit is None:
-                entry.notes.append("conan audit needs CONAN_AUDIT_TOKEN (free registration at audit.conan.io)")
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
     _write_results(result, acceptance, started, now())
@@ -140,7 +136,6 @@ def _images(ctx: DependencyContext, settings: Settings) -> list[str]:
                           ({"Cargo"}, lockfiles.RUST_IMAGE),
                           ({"NuGet"}, lockfiles.DOTNET_IMAGE),
                           ({"Gradle"}, lockfiles.JAVA_IMAGE),
-                          ({"Conan"}, lockfiles.CPP_IMAGE),
                           ({"pip", "Poetry", "uv", "PDM", "Pipenv"}, lockfiles.PYTHON_IMAGE)):
         if managers & wanted:
             images.append(image)

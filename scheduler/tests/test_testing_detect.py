@@ -5,7 +5,7 @@ import json
 from conftest import commit_all, requires_git
 
 from scheduler.acceptance import run_acceptance
-from scheduler.testing.detect import NO_CMAKE, NO_PACKAGE_MANAGER, detect_suites
+from scheduler.testing.detect import NO_PACKAGE_MANAGER, detect_suites
 
 pytestmark = requires_git
 
@@ -219,40 +219,6 @@ def test_rust_workspace_with_unit_integration_and_doc_tests(make_project):
     assert suite.test_files == ["crates/a/tests/it.rs"]
     assert suite.inline_test_files == ["crates/a/src/lib.rs"]
     assert suite.evidence[-1] == "1 more source files with code examples in doc comments (doctests)"
-
-
-# --- C and C++ ---
-
-
-def test_cpp_ctest_with_googletest(make_project):
-    suite = only(suites_of(make_project, {
-        "conanfile.txt": "[requires]\ngtest/1.15.0\n",
-        "CMakeLists.txt": "project(x)\ninclude(CTest)\nadd_subdirectory(tests)\n",
-        "src/a.cpp": "int a() { return 1; }\n" * 10,
-        "tests/CMakeLists.txt": "add_executable(t test_a.cpp)\ngtest_discover_tests(t)\n",
-        "tests/test_a.cpp": "#include <gtest/gtest.h>\nTEST(A, a) { EXPECT_EQ(1, 1); }\n",
-        "third_party/lib/CMakeLists.txt": "add_test(NAME vendored COMMAND x)\n",  # skipped folder
-    })[0])
-    assert (suite.language, suite.manager, suite.manifest) == ("C/C++", "CMake", "CMakeLists.txt")
-    assert suite.tests_found and suite.frameworks == ["GoogleTest"]
-    assert suite.test_files == ["tests/test_a.cpp"]
-    assert "tests registered with CTest in tests/CMakeLists.txt" in suite.evidence
-
-
-def test_cpp_add_test_without_enable_testing(make_project):
-    suite = only(suites_of(make_project, {
-        "vcpkg.json": '{"dependencies": []}',
-        "CMakeLists.txt": "project(x)\nadd_executable(t t.c)\nadd_test(NAME t COMMAND t)\n",
-        "t.c": "int main(void) { return 0; }\n",
-    })[0])
-    assert not suite.tests_found
-    assert suite.frameworks == ["CTest"]
-    assert suite.notes == ["add_test() without enable_testing() or include(CTest): CTest finds no tests"]
-
-
-def test_cpp_without_cmake_is_not_checked(make_project):
-    suites, not_checked = suites_of(make_project, {"conanfile.txt": "[requires]\n", "a.c": "int a;\n"})
-    assert suites == [] and not_checked == {"C/C++": NO_CMAKE}
 
 
 # --- languages and the step result ---

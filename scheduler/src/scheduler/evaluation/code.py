@@ -32,8 +32,7 @@ MAX_INDEX_FILES = 20_000  # files per language read for the index of functions
 LINES_AFTER_FINDING = 3  # lines of the finding's function shown after it (and searched for calls)
 
 # [llm.input] strip_comments: languages with // and /* */ comments, and with # comments.
-C_LIKE_SUFFIXES = {".java", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".cs", ".js", ".jsx", ".mjs",
-                   ".cjs", ".ts", ".tsx", ".mts", ".cts", ".rs", ".kt", ".kts", ".scala", ".go", ".swift", ".groovy",
+C_LIKE_SUFFIXES = {".java", ".cs", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".rs", ".kt", ".kts", ".scala", ".go", ".swift", ".groovy",
                    ".gradle"}
 HASH_SUFFIXES = {".py", ".pyi"}
 JS_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
@@ -44,7 +43,6 @@ BACKTICK_STRINGS = JS_SUFFIXES | {".go"}
 # Languages whose functions can call each other, for the index of functions (security_excerpt = "calls").
 FAMILIES = {**dict.fromkeys((".java", ".kt", ".kts", ".scala", ".groovy"), "jvm"),
             **dict.fromkeys(JS_SUFFIXES, "js"),
-            **dict.fromkeys((".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"), "c"),
             ".cs": "cs", ".rs": "rust", ".go": "go", ".swift": "swift", ".py": "python", ".pyi": "python"}
 # Languages in which `name(...) {` with nothing before it is a call with a trailing lambda, not a definition.
 TRAILING_LAMBDAS = {".kt", ".kts", ".scala", ".groovy", ".swift"}

@@ -13,11 +13,11 @@ Rust's source files with #[cfg(test)] modules stay: they are program code.
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from scheduler.acceptance import AcceptanceResult
 from scheduler.linting.files import source_files
-from scheduler.testing.detect import C_SUFFIXES, JS_SUFFIXES
+from scheduler.testing.detect import JS_SUFFIXES
 from scheduler.testing.model import Suite
 
 SUFFIXES = {
@@ -26,10 +26,7 @@ SUFFIXES = {
     "Java": (".java",),
     "C#": (".cs",),
     "Rust": (".rs",),
-    "C/C++": C_SUFFIXES,
 }
-# Only these count as "not loaded" for C/C++: headers often have no code of their own.
-C_IMPLEMENTATION = (".c", ".cpp", ".cc", ".cxx", ".c++")
 TEST_FOLDERS = {"test", "tests", "__tests__", "spec", "specs", "testing", "unittest", "unittests",
                 "androidTest", "testFixtures", "integrationTest", "benches"}
 OTHER_FOLDERS = {"docs", "doc", "examples", "example", "samples", "sample", "benchmarks"}
@@ -59,10 +56,6 @@ def suite_sources(acceptance: AcceptanceResult, suites: list[Suite], suite: Suit
             continue
         result.append(file.as_posix())
     return result
-
-
-def counts_as_not_loaded(file: str, language: str) -> bool:
-    return language != "C/C++" or Path(file).suffix.lower() in C_IMPLEMENTATION
 
 
 def _excluded(relative: PurePosixPath, language: str) -> bool:

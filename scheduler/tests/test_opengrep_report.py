@@ -39,9 +39,9 @@ def test_findings(tmp_path):
     assert (injection.confidence, injection.likelihood, injection.impact) == ("HIGH", "HIGH", "MEDIUM")
     assert injection.end_line == 8 and injection.fingerprint
 
-    strcpy = by_rule["rules.c.raptor-insecure-api-strcpy-strcat"]
-    assert strcpy.ruleset == "0xdea-semgrep-rules"
-    assert (strcpy.file, strcpy.language) == ("native/copy.cpp", "C++")
+    # The fixture still has a finding of the removed C/C++ rule set 0xdea: its rule id stays as it is.
+    strcpy = by_rule["opt.code-analysis.opengrep.rulesets.0xdea-semgrep-rules.rules.c.raptor-insecure-api-strcpy-strcat"]
+    assert strcpy.ruleset is None
 
     assert parsed.problems == ["native/broken.c (Syntax error)"]
     assert parsed.files_scanned == 5 and parsed.dropped == 0

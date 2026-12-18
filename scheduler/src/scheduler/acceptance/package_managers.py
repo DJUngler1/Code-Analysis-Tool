@@ -24,11 +24,6 @@ class _Rule:
     patterns: tuple[str, ...]  # in order of preference
 
 
-_NATIVE_RULES = (
-    _Rule("Conan", ("conanfile.txt", "conanfile.py")),
-    _Rule("vcpkg", ("vcpkg.json",)),
-)
-
 # Each matching rule yields at most one hit per directory.
 _RULES: dict[str, tuple[_Rule, ...]] = {
     "Java": (
@@ -39,8 +34,6 @@ _RULES: dict[str, tuple[_Rule, ...]] = {
         _Rule("NuGet", ("*.sln", "*.slnx", "*.csproj", "Directory.Packages.props", "packages.config")),
     ),
     "Rust": (_Rule("Cargo", ("Cargo.toml",)),),
-    "C": _NATIVE_RULES,
-    "C++": _NATIVE_RULES,
     # Tools with their own lock or manifest file. Plain pip is the fallback below.
     "Python": (
         _Rule("Poetry", ("poetry.lock",)),

@@ -1,8 +1,7 @@
 """Move project configuration files out of the project while the tools run.
 
 Some tools have no option to ignore a project's configuration (.editorconfig
-for dotnet format, nested biome.json for Biome, .clang-format-ignore for
-clang-format). These files are moved into the run folder for the duration of
+for dotnet format, nested biome.json for Biome). These files are moved into the run folder for the duration of
 the run and moved back afterwards, also when a tool fails.
 """
 

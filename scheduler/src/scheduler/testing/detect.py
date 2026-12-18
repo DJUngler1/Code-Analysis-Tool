@@ -25,14 +25,13 @@ from scheduler.testing.model import Suite
 MAX_READ_BYTES = 2_000_000  # longer files are only read up to here
 
 # Languages of step 1 grouped the way their tests run: JavaScript and TypeScript
-# share package.json, C and C++ share the CMake build.
+# share package.json.
 LANGUAGE_GROUPS = {
     "Python": ("Python",),
     "JavaScript/TypeScript": ("JavaScript", "TypeScript"),
     "Java": ("Java",),
     "C#": ("C#",),
     "Rust": ("Rust",),
-    "C/C++": ("C", "C++"),
 }
 NO_PACKAGE_MANAGER = "no package manager found in step 1"
 
@@ -460,81 +459,12 @@ def _is_library(project: Path, crate: Path) -> bool:
     return bool(_RUST_LIB_SECTION.search(_read(project / crate / "Cargo.toml")))
 
 
-# --- C and C++ ---------------------------------------------------------------------
-
-C_SUFFIXES = (".c", ".h", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".ipp")
-_CMAKE_TEST = re.compile(
-    r"^\s*(add_test|gtest_discover_tests|gtest_add_tests|catch_discover_tests|doctest_discover_tests)\s*\(",
-    re.MULTILINE | re.IGNORECASE)
-_CMAKE_ENABLE = re.compile(r"^\s*(?:enable_testing\s*\(|include\s*\(\s*CTest\s*\))", re.MULTILINE | re.IGNORECASE)
-# Header -> framework.
-C_FRAMEWORK_HEADERS = (
-    ("gtest/", "GoogleTest"), ("gmock/", "GoogleTest"), ("catch2/", "Catch2"), ("catch.hpp", "Catch2"),
-    ("doctest/", "doctest"), ("doctest.h", "doctest"), ("boost/test/", "Boost.Test"), ("CppUTest/", "CppUTest"),
-    ("cmocka.h", "cmocka"), ("unity.h", "Unity"),
-)
-_C_INCLUDE = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.MULTILINE)
-# Package names in conanfile.txt/.py and vcpkg.json -> framework.
-C_FRAMEWORK_PACKAGES = (
-    (re.compile(r"\bgtest\b|\bgoogletest\b", re.IGNORECASE), "GoogleTest"),
-    (re.compile(r"\bcatch2\b", re.IGNORECASE), "Catch2"), (re.compile(r"\bdoctest\b", re.IGNORECASE), "doctest"),
-    (re.compile(r"\bboost-test\b", re.IGNORECASE), "Boost.Test"), (re.compile(r"\bcpputest\b", re.IGNORECASE), "CppUTest"),
-    (re.compile(r"\bcmocka\b", re.IGNORECASE), "cmocka"),
-)
-C_TEST_FOLDERS = ("test", "tests", "unittest", "unittests")
-NO_CMAKE = "no CMakeLists.txt in the project folder: only CMake projects (CTest) are supported"
-
-
-def _cpp(project: Path, files: list[Path], hits: list[PackageManagerHit]) -> tuple[list[Suite], str | None]:
-    if not (project / "CMakeLists.txt").is_file():
-        return [], NO_CMAKE
-    suite = _suite("C/C++", Path("."), "CMake", Path("CMakeLists.txt"))
-    for hit in hits:
-        text = _read(project / hit.manifest)
-        for pattern, name in C_FRAMEWORK_PACKAGES:
-            if pattern.search(text):
-                _add(suite.frameworks, name)
-                suite.evidence.append(f"{name} in {hit.manifest.as_posix()}")
-    registered, enabled = [], False
-    for path in files:
-        if path.name == "CMakeLists.txt" or path.suffix == ".cmake":
-            text = _read(project / path)
-            if _CMAKE_TEST.search(text):
-                registered.append(path)
-            enabled = enabled or bool(_CMAKE_ENABLE.search(text))
-    tests = []
-    for path in files:
-        if path.suffix.lower() not in C_SUFFIXES:
-            continue
-        frameworks = [name for include in _C_INCLUDE.findall(_read(project / path))
-                      for prefix, name in C_FRAMEWORK_HEADERS if include.startswith(prefix)]
-        for name in frameworks:
-            _add(suite.frameworks, name)
-        if frameworks or any(part.lower() in C_TEST_FOLDERS for part in path.parts[:-1]):
-            tests.append(path)
-    suite.test_files = _posix(tests)
-    if registered:
-        suite.evidence.append(f"tests registered with CTest in {', '.join(_posix(registered[:5]))}"
-                              + (f" and {len(registered) - 5} more" if len(registered) > 5 else ""))
-        if not suite.frameworks:
-            suite.frameworks.append("CTest")
-        if not enabled:
-            suite.notes.append("add_test() without enable_testing() or include(CTest): CTest finds no tests")
-    elif tests:
-        suite.notes.append("test files, but no tests registered with CTest (add_test, gtest_discover_tests, ...)")
-    if tests:
-        suite.evidence.append(f"{len(tests)} test files (test framework headers or test folders)")
-    suite.tests_found = bool(registered) and enabled
-    return [suite], None
-
-
 DETECTORS: dict[str, Callable[[Path, list[Path], list[PackageManagerHit]], tuple[list[Suite], str | None]]] = {
     "Python": _python,
     "JavaScript/TypeScript": _javascript,
     "Java": _java,
     "C#": _csharp,
     "Rust": _rust,
-    "C/C++": _cpp,
 }
 
 

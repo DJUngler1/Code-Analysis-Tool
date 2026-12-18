@@ -14,7 +14,7 @@ from scheduler.linting.session import last_lines
 from scheduler.testing.config import TestsConfig
 from scheduler.testing.model import CoverageRun, FileCoverage, MutationRun, Suite, SuiteRun, TestCase
 from scheduler.testing.reports import ReportError
-from scheduler.testing.sources import counts_as_not_loaded, suite_sources
+from scheduler.testing.sources import suite_sources
 
 # Downloading dependencies (online phase); the test runs use the configured limit.
 PREPARE_TIMEOUT_SECONDS = 60 * 60
@@ -145,8 +145,7 @@ def finish_coverage(ctx: TestContext, coverage: CoverageRun, job: Job, files: di
     sources = suite_sources(ctx.acceptance, ctx.suites, job.suite)
     allowed = set(sources)
     coverage.files = sorted((entry for file, entry in files.items() if file in allowed), key=lambda entry: entry.file)
-    coverage.not_loaded = [file for file in sources if file not in files
-                           and counts_as_not_loaded(file, job.suite.language)]
+    coverage.not_loaded = [file for file in sources if file not in files]
     coverage.status = Status.OK
     if result.timed_out:
         coverage.status = Status.PARTIAL

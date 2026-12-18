@@ -110,17 +110,6 @@ def test_parse_pip_audit():
     assert all(finding.severity == "unknown" for finding in findings)  # pip-audit reports none
 
 
-def test_parse_conan():
-    # Structure of Conan's JSON formatter (conan/cli/formatters/audit/vulnerabilities.py).
-    output = json.dumps({"data": {"zlib/1.2.11": {"vulnerabilities": {"edges": [{"node": {
-        "name": "CVE-2018-25032", "severity": "High", "cvss": {"preferredBaseScore": 7.5},
-        "description": "zlib before 1.2.12 allows memory corruption", "references": ["https://nvd.nist.gov/x"],
-        "vulnerablePackages": {"edges": [{"node": {"fixVersions": [{"version": "1.2.12"}]}}]}}}]}}}})
-    (finding,) = audits.parse_conan(output, "conanfile.txt")
-    assert (finding.package, finding.version, finding.id, finding.severity, finding.fixed_versions) == (
-        "zlib", "1.2.11", "CVE-2018-25032", "high", ("1.2.12",))
-
-
 # --- lock files and orchestration ---------------------------------------------------------
 
 
@@ -171,9 +160,8 @@ class FakeRunner:
         return CommandResult(tuple(command), 0, "", "", 0.1)
 
 
-def settings(tmp_path: Path, token: str | None = None) -> Settings:
-    return Settings(projects_dir=None, host_home=None, ollama_base_url="x", output_dir=tmp_path / "results",
-                    conan_audit_token=token)
+def settings(tmp_path: Path) -> Settings:
+    return Settings(projects_dir=None, host_home=None, ollama_base_url="x", output_dir=tmp_path / "results")
 
 
 def mixed_project(make_project) -> Path:
@@ -182,8 +170,8 @@ def mixed_project(make_project) -> Path:
         "web/package.json": '{"name": "x", "dependencies": {"lodash": "4.17.15"}}\n',
         "rs/src/main.rs": "fn main() {}\n",
         "rs/Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n',
-        "cpp/main.cpp": "int main() { return 0; }\n",
-        "cpp/vcpkg.json": '{"dependencies": ["zlib"]}\n',
+        "conda/env.py": "import numpy\n",
+        "conda/environment.yml": "dependencies:\n  - numpy\n",
         "py/app.py": "import django\n",
         "py/requirements.txt": "django==2.0\n",
     })
@@ -205,7 +193,7 @@ def test_run_dependencies(make_project, tmp_path):
     assert (coverage["npm"].lockfile, coverage["npm"].lockfile_state) == ("web/package-lock.json", "generated")
     assert (coverage["Cargo"].lockfile, coverage["Cargo"].lockfile_state) == ("rs/Cargo.lock", "generated")
     assert coverage["pip"].lockfile_state == "not needed"
-    assert (coverage["vcpkg"].osv, coverage["vcpkg"].audit) == (False, None)
+    assert (coverage["Conda"].osv, coverage["Conda"].audit) == (False, None)
     assert (step / "lockfiles" / "web" / "package-lock.json").is_file()
     assert (step / "lockfiles" / "rs" / "Cargo.lock").is_file()
 
@@ -228,7 +216,7 @@ def test_run_dependencies(make_project, tmp_path):
 
     summary = json.loads((step / "summary.json").read_text())
     assert summary["complete"] is True and summary["findings_by_severity"]["critical"] >= 2
-    assert {entry["manager"] for entry in summary["coverage"]} == {"npm", "Cargo", "pip", "vcpkg"}
+    assert {entry["manager"] for entry in summary["coverage"]} == {"npm", "Cargo", "pip", "Conda"}
     findings = json.loads((step / "findings.json").read_text())
     assert len(findings) == len(result.findings)
     assert not (step / "workspace").exists()
@@ -359,29 +347,6 @@ def test_error_text_prefers_gradles_explanation():
     assert lockfiles._error_text(stderr) == ("Execution failed for task ':android:codeAnalysisLock'. "
                                              "> SDK location not found.")
     assert lockfiles._error_text("a\nb\nc\nd") == "b | c | d"
-
-
-@requires_git
-def test_conan_audit_only_with_a_token(make_project, tmp_path):
-    project = make_project({"main.cpp": "int main() { return 0; }\n", "conanfile.txt": "[requires]\nzlib/1.2.11\n",
-                            "conan.lock": "{}\n"})
-    commit_all(project)
-    runner = FakeRunner()
-    result = run_dependencies(run_acceptance(project), settings(tmp_path), tmp_path / "run", runner=runner,
-                              now=lambda: NOW, out=lambda _: None)
-    (entry,) = result.coverage
-    assert entry.lockfile_state == "committed" and entry.audit is None
-    assert any("CONAN_AUDIT_TOKEN" in note for note in entry.notes)
-    assert any("no ConanCenter ecosystem" in note for note in entry.notes)
-
-    runner = FakeRunner(outputs={"conan audit": json.dumps({"data": {}})})
-    result = run_dependencies(run_acceptance(project), settings(tmp_path, token="secret"), tmp_path / "run2",
-                              runner=runner, now=lambda: NOW, out=lambda _: None)
-    conan = next(call for call in runner.calls if "conan audit" in " ".join(call["command"]))
-    assert conan["env"] == {"CONAN_AUDIT_TOKEN": "secret"}
-    assert "secret" not in " ".join(conan["command"])  # passed through the environment
-    summary = json.loads((tmp_path / "run2" / "step4-dependencies" / "summary.json").read_text())
-    assert "secret" not in json.dumps(summary)
 
 
 @requires_git

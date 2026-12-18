@@ -28,19 +28,11 @@ def test_no_source_code(make_project):
     assert "no source code found" in result.message
 
 
-def test_cpp_without_conan_or_vcpkg_is_rejected(make_project):
-    result = run_acceptance(make_project({"src/main.cpp": "int main() {}\n", "CMakeLists.txt": ""}))
-    assert result.outcome is Outcome.NO_PACKAGE_MANAGER
-    assert result.outcome == 3
-    assert "no package manager found for C++" in result.message
-    assert "vcpkg.json" in result.message
-
-
-@requires_git
-def test_cpp_with_vcpkg_is_accepted(make_project):
-    root = make_project({"src/main.cpp": "int main() {}\n", "CMakeLists.txt": "", "vcpkg.json": "{}"})
-    commit_all(root)
-    assert run_acceptance(root).outcome is Outcome.ACCEPTED
+def test_c_and_cpp_are_no_longer_supported(make_project):
+    # C and C++ were removed on 2026-12-18: a C++ project is rejected like any unsupported language.
+    result = run_acceptance(make_project({"src/main.cpp": "int main() {}\n", "vcpkg.json": "{}"}))
+    assert result.outcome is Outcome.LANGUAGE_NOT_SUPPORTED
+    assert "language not supported: C++" in result.message
 
 
 @requires_git

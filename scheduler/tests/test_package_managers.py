@@ -70,10 +70,8 @@ def test_node_modules_are_ignored(make_project):
         ({"build.gradle.kts": "", "settings.gradle.kts": ""}, "Java", [("Gradle", "settings.gradle.kts")]),
         ({"src/App/App.csproj": ""}, "C#", [("NuGet", "src/App/App.csproj")]),
         ({"Cargo.toml": ""}, "Rust", [("Cargo", "Cargo.toml")]),
-        ({"vcpkg.json": "{}"}, "C++", [("vcpkg", "vcpkg.json")]),
-        ({"conanfile.py": ""}, "C", [("Conan", "conanfile.py")]),
-        # Build systems alone do not count as package managers.
-        ({"CMakeLists.txt": "", "Makefile": "", "meson.build": ""}, "C++", []),
+        # C and C++ are not supported: Conan and vcpkg are no package managers of a language of step 1.
+        ({"vcpkg.json": "{}", "conanfile.py": ""}, "C++", []),
     ],
 )
 def test_other_languages(make_project, files, language, expected):

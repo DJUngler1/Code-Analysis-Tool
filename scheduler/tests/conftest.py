@@ -11,7 +11,7 @@ import pytest
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-DEFAULT_RULESETS = ("opengrep-rules", "0xdea-semgrep-rules")
+DEFAULT_RULESETS = ("opengrep-rules",)
 
 
 def opengrep_config(folder: Path, rulesets: tuple[str, ...] = DEFAULT_RULESETS) -> Path:

@@ -22,12 +22,11 @@ OSV-Scanner reads lock files, not plain manifests. A missing lock file is genera
 | NuGet | `packages.lock.json` per project | `dotnet restore <target> --use-lock-file` (each solution, else each `.csproj`) | `lint-dotnet` |
 | Maven | – | – (OSV-Scanner resolves `pom.xml` transitively) | – |
 | Gradle | `gradle.lockfile` per module | `gradle codeAnalysisLock --write-locks` with an init script (`gradlew` if present), see below | `sonar-scanner` |
-| Conan | `conan.lock` | `conan lock create .` | `lint-cpp` |
 | Poetry | `poetry.lock` | `poetry lock` | `audit-python` |
 | Pipenv | `Pipfile.lock` | `pipenv lock` | `audit-python` |
 | uv, PDM | `uv.lock`, `pdm.lock` | – (step 1 detects them by their lock file) | – |
 | pip | `requirements*.txt` | – (read directly); `pyproject.toml`/`setup.py` alone: not read by OSV-Scanner | – |
-| vcpkg, Conda | – | – (not covered) | – |
+| Conda | – | – (not covered) | – |
 
 Generated lock files are copied to `step4-dependencies/lockfiles/`. `lint-node` has npm 11.21.3 instead of the npm 10.9.9 that comes with Node.js 22.23.4, which crashes on some optional peer dependencies while it generates a lock file (see [Test analysis](../testAnalysis/README.md)).
 
@@ -54,8 +53,7 @@ Generated lock files are copied to `step4-dependencies/lockfiles/`. `lint-node` 
 | NuGet | `dotnet restore <target>`, then `dotnet package list --project <target> --vulnerable --include-transitive --format json` | `lint-dotnet` |
 | pip | `pip-audit -r <requirements file> -f json`, or `pip-audit . -f json` for `pyproject.toml` | `audit-python` |
 | Poetry, uv, PDM, Pipenv | export with `poetry export`, `uv export --frozen`, `pdm export` or `pipenv requirements`, then `pip-audit -r <export> --no-deps --disable-pip -f json` | `audit-python` |
-| Conan | `conan audit scan . --format=json`, only with `CONAN_AUDIT_TOKEN` in `docker/.env` | `lint-cpp` |
-| Maven, Gradle, vcpkg, Conda | – (no audit of their own) | – |
+| Maven, Gradle, Conda | – (no audit of their own) | – |
 
 `audit-python` (`docker/dependencies/python/Dockerfile`) contains pip-audit 2.10.1, uv 0.13.7, Poetry 2.5.1 with poetry-plugin-export 1.10.1, PDM 2.29.7 and Pipenv 2026.11.0, each in its own virtual environment.
 
@@ -68,8 +66,7 @@ Generated lock files are copied to `step4-dependencies/lockfiles/`. `lint-node` 
 | Rust (Cargo) | yes | cargo-audit |
 | C# (NuGet) | yes | `dotnet package list --vulnerable` |
 | Java (Maven, Gradle) | yes | – |
-| C/C++ (Conan) | reads `conan.lock`, but the OSV database has no Conan data | `conan audit` with a token |
-| C/C++ (vcpkg), Conda | – | – |
+| Conda | – | – |
 
 **Unpinned `requirements.txt`:** for an entry like `requests>=2.0`, OSV-Scanner picks a version itself; it may not be the version that would be installed. pip-audit resolves the version pip would install.
 

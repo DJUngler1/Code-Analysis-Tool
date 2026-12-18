@@ -57,12 +57,10 @@ OpenGrep ships no rules. The rule sets are defined in `[opengrep.rulesets.<name>
 
 | Rule set | Repository | Languages | License |
 |---|---|---|---|
-| `opengrep-rules` | [opengrep/opengrep-rules](https://github.com/opengrep/opengrep-rules), fork of semgrep-rules from 2024-12-13 | C, C#, Java, JavaScript, TypeScript, Python, Rust | LGPL 2.1 with Commons Clause |
-| `semgrep-rules` | [semgrep/semgrep-rules](https://github.com/semgrep/semgrep-rules) | C, C#, Java, JavaScript, TypeScript, Python, Rust | Semgrep Rules License v1.0 |
-| `0xdea-semgrep-rules` | [0xdea/semgrep-rules](https://github.com/0xdea/semgrep-rules) | C, C++ | MIT |
+| `opengrep-rules` | [opengrep/opengrep-rules](https://github.com/opengrep/opengrep-rules), fork of semgrep-rules from 2024-12-13 | C#, Java, JavaScript, TypeScript, Python, Rust | LGPL 2.1 with Commons Clause |
+| `semgrep-rules` | [semgrep/semgrep-rules](https://github.com/semgrep/semgrep-rules) | C#, Java, JavaScript, TypeScript, Python, Rust | Semgrep Rules License v1.0 |
 
 - **All rules of a folder run,** without a filter on the category. Every finding keeps the rule's category, subcategory, CWE, OWASP, confidence, likelihood and impact. Step 6 uses the category to divide the findings: `security`, `correctness` or none goes to the security evaluation, every other category (e.g. `best-practice`, `portability`, `performance`) to code quality ([LLM evaluation](../LLMAudit/README.md#1-preparing-the-items)).
-- **C++** is covered only by `0xdea-semgrep-rules`; the C rules of the other two sets apply only to `.c` and `.h` files.
 
 ### Switching and adding rule sets
 
@@ -88,12 +86,12 @@ SonarQube Community Build finds bugs, code smells, vulnerabilities and duplicati
 
 | Component | Version | Image |
 |---|---|---|
-| Server | SonarQube Community Build 26.9.0.129388 with sonar-cxx 2.4.0-beta.1 (C, C++) | `code-analysis/sonarqube` (`docker/static-analysis/sonarqube/Dockerfile`) |
+| Server | SonarQube Community Build 26.9.0.129388 | `sonarqube:26.9.0.129388-community` |
 | Database | PostgreSQL 18.6 | `postgres:18.6` |
 | SonarScanner CLI | 8.3.1.16491, with JDK 21, Maven 3.9.16, Gradle 9.9.1, Node.js 24.22.3 | `code-analysis/sonar-scanner` |
 | SonarScanner for .NET | 12.1.0, with .NET SDK 10.0.403, Node.js 24.22.3 | `code-analysis/sonar-dotnet` |
 
-**Languages:** C#, Java, JavaScript, TypeScript, Python and Rust use the analyzers of the Community Build; C and C++ use the community plugin sonar-cxx.
+**Languages:** C#, Java, JavaScript, TypeScript, Python and Rust use the analyzers of the Community Build. C and C++ were removed on 2026-12-18, and with them the community plugin sonar-cxx.
 
 ### Server
 
@@ -125,7 +123,6 @@ The CLI scanner gets its parameters in the run's `sonarqube/sonar-project.proper
 | `sonar.sourceEncoding` | `UTF-8` |
 | `sonar.scm.disabled` | `true` (the copy has no history) |
 | `sonar.exclusions` | the folders step 1 skips (`vendor`, `third_party`, `build`, `node_modules`, …), hidden folders, generated files |
-| `sonar.cxx.file.suffixes` | `.c,.h,.cc,.cpp,.cxx,.c++,.hh,.hpp,.hxx,.h++,.ipp` (switches on sonar-cxx) |
 | `sonar.rust.clippy.enabled` | `false` (Clippy runs in step 2) |
 | `sonar.cs.roslyn.ignoreIssues` | `true` for C# (compiler and .NET analyzer warnings are covered by step 2) |
 | `sonar.python.version` | lower bound of `requires-python`, if set |
@@ -137,8 +134,7 @@ The CLI scanner gets its parameters in the run's `sonarqube/sonar-project.proper
 ### Quality profiles
 
 - **Default:** SonarQube's built-in "Sonar way" of each language, unchanged.
-- **C and C++:** sonar-cxx's own "Sonar way" activates no rule. The scheduler therefore uses the profile **"Sonar way + sonar-cxx rules"**, a copy with all of sonar-cxx's own rules except rule templates and `cxx:FileHeader`: 22 rules on complexity, size, naming and layout. The profile is checked on every run.
-- **Rules of other tools** (clang-tidy, cppcheck, …) stay off; no reports are imported.
+- **Rules of other tools** stay off; no reports are imported.
 
 ### Status
 
