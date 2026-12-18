@@ -111,7 +111,7 @@ def test_decision_prompts_parse(name):
     assert "{{RUN_CONTEXT}}" in prompt.context and "{{ITEM}}" in prompt.question
     assert prompt.default in ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
     assert "DUPLICATE" not in prompt.labels and not any("## " in text for text in prompt.labels.values())
-    for expected in ("{{REPORT_LANGUAGE}}", "`reason`", "`label`", "`title`", "`recommendation`", "`review_hint`"):
+    for expected in ("{{REPORT_LANGUAGE}}", "`explanation`", "`label`", "`title`", "`recommendation`", "`review_hint`"):
         assert expected in prompt.answer, expected
     # Only security gets the threat model.
     assert ("{{THREAT_MODEL}}" in prompt.context) == (name == "security_decision")

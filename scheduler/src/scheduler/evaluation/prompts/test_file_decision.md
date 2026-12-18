@@ -37,7 +37,7 @@ Little risk if untested: glue code, configuration, logging, UI layout and stylin
 
 Answer with one decision per file, with its `id`:
 
-- `reason`: 1–3 sentences: the facts that decide the label (path, declarations, size, coverage). For CRITICAL why missing tests are a risk here. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
+- `explanation`: 1–3 sentences: the facts that decide the label (path, declarations, size, coverage). For CRITICAL why missing tests are a risk here. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
 - `label`: exactly one of the labels above.
 - `title`: a short title, at most 10 words.
 - `recommendation`: for CRITICAL a concrete next step, e.g. which tests to write. For the other labels an empty string.

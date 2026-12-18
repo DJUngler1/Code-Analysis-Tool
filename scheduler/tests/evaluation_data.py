@@ -297,7 +297,7 @@ class FakeOllama:
         label = self.labels.get(item_id) or ("NOISE" if noise else labels[0])
         action = label in ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
         hint = f"Check {item_id}." if any(mark in text for mark in self.review) else ""
-        return {"id": item_id, "reason": f"Reason for {item_id}.", "label": label, "title": f"Title of {item_id}",
+        return {"id": item_id, "explanation": f"Reason for {item_id}.", "label": label, "title": f"Title of {item_id}",
                 "recommendation": f"Fix {item_id}." if action else "", "review_hint": hint} \
             | self.changes.get(item_id, {})
 

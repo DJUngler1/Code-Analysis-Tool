@@ -44,7 +44,7 @@ Technically correct but of little value for the report: pure formatting or white
 
 Answer with one decision per group, with its `id`:
 
-- `reason`: 1–3 sentences: the facts of the group that decide the label (file paths, scope, messages, code samples, `fixed_by_the_tool`). For REAL what the rule detects and why it matters in this project. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
+- `explanation`: 1–3 sentences: the facts of the group that decide the label (file paths, scope, messages, code samples, `fixed_by_the_tool`). For REAL what the rule detects and why it matters in this project. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
 - `label`: exactly one of the labels above.
 - `title`: a short title, at most 10 words.
 - `recommendation`: for REAL a concrete fix, e.g. a code change, an automatic fix command of the tool or a configuration change. For the other labels an empty string.

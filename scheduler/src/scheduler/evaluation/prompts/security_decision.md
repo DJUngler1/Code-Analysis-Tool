@@ -58,10 +58,10 @@ Technically correct but with little or no security relevance for the shipped pro
 
 Answer with one decision per finding, with its `id`:
 
-- `reason`: 1–3 sentences: the facts of the finding that decide the label (file path, scope, code, versions, fixed versions, advisory text). For REAL also the potential impact. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
+- `explanation`: 1–3 sentences: the facts of the finding that decide the label (file path, scope, code, versions, fixed versions, advisory text). For REAL also the potential impact. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
 - `label`: exactly one of the labels above.
 - `title`: a short title, at most 10 words.
 - `recommendation`: for REAL a concrete fix, e.g. the fixed version to upgrade to, a code change or a configuration change. For the other labels an empty string.
 - `review_hint`: one sentence if a person should check the decision, e.g. because information is missing. Otherwise an empty string.
 
-Write all texts in {{REPORT_LANGUAGE}}. Keep labels, tool names, ids, rule ids, package names, versions and identifiers (CWE, CVE, GHSA) unchanged. Answer only with JSON in the requested format.
+Write all texts in {{REPORT_LANGUAGE}}. Keep labels, tool names, ids, rule ids, package names, versions and identifiers (CWE, CVE, GHSA) unchanged. Answer only with JSON in the requested format and write the answer in this order: 1. `title`, 2. `explanation`, 3. `label` last recomendation and review hint if they are neseccary.

@@ -49,10 +49,13 @@ def test_the_system_message_has_rules_labels_and_the_answer_format():
     assert "## " not in system and "draft by Claude" not in system  # only the sections, not the introduction
 
 
-def test_the_reason_comes_before_the_label():
+def test_the_explanation_comes_before_the_label():
     schema = answer_schema(LABELS)
     item = schema["properties"]["decisions"]["items"]
-    assert list(item["properties"]) == ["id", "reason", "label", "title", "recommendation", "review_hint"]
+    # Ollama wrote the fields alphabetically (18.12.2026), so `explanation` must sort before `label`.
+    assert list(item["properties"]) == ["explanation", "id", "label", "title", "recommendation", "review_hint"]
+    assert list(item["properties"]).index("explanation") < list(item["properties"]).index("label")
+    assert "reason" not in item["properties"]
     assert item["required"] == list(item["properties"]) and item["properties"]["label"]["enum"] == list(LABELS)
 
 
@@ -134,12 +137,13 @@ def test_a_wrong_id_in_the_answer_to_a_single_finding_does_not_matter():
 
 
 def test_validate():
-    entry = {"id": "S-1", "reason": " R ", "label": "noise", "title": "T", "recommendation": "Fix", "review_hint": "-"}
+    entry = {"id": "S-1", "explanation": " R ", "label": "noise", "title": "T", "recommendation": "Fix", "review_hint": "-"}
     assert validate(entry, LABELS) == {"label": "NOISE", "title": "T", "reason": "R", "recommendation": None,
                                        "review_hint": None, "review": False, "decided_by": "model"}
     assert validate(entry | {"label": "REAL"}, LABELS)["recommendation"] == "Fix"
     assert validate(entry | {"label": "MAYBE"}, LABELS) is None
-    assert validate(entry | {"reason": "null"}, LABELS) is None
+    assert validate(entry | {"explanation": "null"}, LABELS) is None
+    assert validate({k: v for k, v in entry.items() if k != "explanation"} | {"reason": "R"}, LABELS) is None  # the old name
     assert clean_text(" n/a ") is None and clean_text(3) is None and clean_text(" a ") == "a"
     assert parse_json('Here: {"a": 1} done') == {"a": 1} and parse_json("[1]") is None and parse_json("{") is None
 

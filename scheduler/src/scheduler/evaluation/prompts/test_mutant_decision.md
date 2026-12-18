@@ -41,7 +41,7 @@ The change probably cannot alter the observable behaviour (an equivalent mutant)
 
 Answer with one decision per mutant, with its `id`:
 
-- `reason`: 1–3 sentences: what the change does and the facts that decide the label. For TEST_GAP which behaviour no test checks. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
+- `explanation`: 1–3 sentences: what the change does and the facts that decide the label. For TEST_GAP which behaviour no test checks. Use only facts present in the input. If the data does not support a decision, do not invent a reason: write what is missing.
 - `label`: exactly one of the labels above.
 - `title`: a short title, at most 10 words.
 - `recommendation`: for TEST_GAP a concrete next step, e.g. which assertion is missing. For the other labels an empty string.

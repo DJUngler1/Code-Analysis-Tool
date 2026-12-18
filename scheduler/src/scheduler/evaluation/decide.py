@@ -12,8 +12,11 @@ the same prompt, fewer if they do not fit the context window:
   security, the threat model), its labels with their descriptions, and its
   `## Answer` (what to write into the fields of the answer);
 - user message: the prompt's `## Question` once per item.
-In the answer, the reason comes before the label: the model justifies before it
-decides.
+In the answer, the explanation comes before the label: the model justifies before
+it decides. The model's field `explanation` is the `reason` of decisions.json (In the
+runs of 18.12.2026 Ollama's structured output wrote the fields in alphabetical order,
+whatever the order in the schema; so the name decides: `explanation` comes before
+`label`, `reason` came after it).
 
 An answer that is not valid (no JSON, an item missing, no valid label or no
 reason) is split in half and asked again; a single item is asked again with
@@ -51,6 +54,8 @@ PROMPTS = {
 # Labels that call for action: their decisions need a recommendation.
 ACTION_LABELS = ("REAL", "PROJECT", "CRITICAL", "TEST_GAP")
 TEXT_FIELDS = ("title", "reason", "recommendation", "review_hint")
+# Fields whose name in the model's answer differs from the one in decisions.json.
+ANSWER_NAMES = {"reason": "explanation"}
 PROGRESS_STEPS = 10
 
 
@@ -98,9 +103,9 @@ def question_for(prompt: LabelPrompt, item: dict) -> str:
 
 
 def answer_schema(labels: Collection[str]) -> dict:
-    """The answer: per item the reason first, then the label."""
+    """The answer: per item the explanation first, then the label (Ollama wrote them alphabetically)."""
     text = {"type": "string"}
-    properties = {"id": text, "reason": text, "label": {"type": "string", "enum": list(labels)}, "title": text,
+    properties = {"explanation": text, "id": text, "label": {"type": "string", "enum": list(labels)}, "title": text,
                   "recommendation": text, "review_hint": text}
     return {"type": "object",
             "properties": {"decisions": {"type": "array", "items": {"type": "object", "properties": properties,
@@ -239,7 +244,7 @@ class _Decider:
 def validate(entry: dict, labels: Collection[str]) -> dict | None:
     """The decision for decisions.json, or None without a valid label and reason."""
     label = str(entry.get("label") or "").strip().upper()
-    texts = {name: clean_text(entry.get(name)) for name in TEXT_FIELDS}
+    texts = {name: clean_text(entry.get(ANSWER_NAMES.get(name, name))) for name in TEXT_FIELDS}
     if label not in labels or texts["reason"] is None:
         return None
     if label not in ACTION_LABELS:
