@@ -1,7 +1,7 @@
 """Step 4 with the real tool images and the online services (`pytest -m docker`, needs internet).
 
 Needs the images osv-scanner, audit-python, lint-node, lint-rust, lint-dotnet
-and sonar-scanner (`docker compose -f docker/docker-compose.yml
+and test-java (`docker compose -f docker/docker-compose.yml
 --profile tools build`). The test projects must lie in a folder Docker can
 mount (CODE_ANALYSIS_DOCKER_TEST_DIR).
 """

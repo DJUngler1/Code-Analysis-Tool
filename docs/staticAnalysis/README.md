@@ -1,6 +1,8 @@
 # Static code analysis
 
-This document defines step 3 of the workflow, "Static code analysis" (see `docs/toolflow_en.png`): [OpenGrep](#opengrep) and [SonarQube Community Build](#sonarqube) run in parallel. If one of them fails, the other still runs.
+This document defines step 3 of the workflow, "Static code analysis" (see `docs/toolflow_en.png`): [OpenGrep](#opengrep), with the taint analysis after IRIS.
+
+SonarQube Community Build ran in parallel until 2026-12-18 and was then removed. On the OWASP Benchmark it added 3 true positives and 70 false positives to those of OpenGrep: score 0.633 for both together, 0.684 for OpenGrep alone. Its results there were cut off, so the values for SonarQube are lower bounds. Its other findings were mostly code smells, which the linters of step 2 cover. Its definition is in the git history of this file. Step 6 still evaluates the SonarQube findings of earlier runs.
 
 As in step 2, the tools run with fixed settings and ignore the analysed project's own configuration, so that results of different projects are comparable. The analysis reads the working tree as step 2 left it (formatted, uncommitted), so line numbers match `git diff` and the findings of step 2.
 
@@ -84,90 +86,15 @@ Only the active rule sets are downloaded into the image, when it is built.
 - An image built with `semgrep-rules` must not be pushed to a registry or passed on.
 - Results contain parts of the rules: the findings carry each rule's message, and `opengrep.sarif` the texts of all loaded rules. Results produced with `semgrep-rules` must not be published or passed on.
 
-## SonarQube
-
-SonarQube Community Build finds bugs, code smells, vulnerabilities and duplications, and measures the code (lines of code, complexity). The server stores and evaluates the analyses; a scanner analyses the code and sends the report to the server.
-
-| Component | Version | Image |
-|---|---|---|
-| Server | SonarQube Community Build 26.9.0.129388 | `sonarqube:26.9.0.129388-community` |
-| Database | PostgreSQL 18.6 | `postgres:18.6` |
-| SonarScanner CLI | 8.3.1.16491, with JDK 21, Maven 3.9.16, Gradle 9.9.1, Node.js 24.22.3 | `code-analysis/sonar-scanner` |
-| SonarScanner for .NET | 12.1.0, with .NET SDK 10.0.403, Node.js 24.22.3 | `code-analysis/sonar-dotnet` |
-
-**Languages:** C#, Java, JavaScript, TypeScript, Python and Rust use the analyzers of the Community Build. C and C++ were removed on 2026-12-18, and with them the community plugin sonar-cxx.
-
-### Server
-
-- `sonarqube` and `sonarqube-db` start with `docker compose … up -d` and keep running; their data stays in Docker volumes.
-- Web interface: `http://localhost:9000` (only from this machine), user `admin`, password `SONARQUBE_ADMIN_PASSWORD` from `docker/.env`.
-- On the first run the scheduler replaces SonarQube's default password with `SONARQUBE_ADMIN_PASSWORD`. Each analysis gets its own token, revoked at the end.
-
-### How a project is analysed
-
-1. **Project:** `code-analysis_<project folder>` in SonarQube, created on the first analysis; it keeps its history.
-2. **Copy:** the files git knows are copied into `step3-static-analysis/sonarqube/workspace/`. Builds and scanners work only on the copy, so the project is not changed. The copy is deleted afterwards.
-3. **Java** is compiled first in the `sonar-scanner` image. The project's wrapper (`mvnw`, `gradlew`) is used if present, else Maven or Gradle:
-   - Maven: `mvn -B -q -DskipTests compile dependency:build-classpath`.
-   - Gradle: `gradle --no-daemon -q classes`, plus an init script that writes the classpath.
-
-   The bytecode and the classpath become `sonar.java.binaries` and `sonar.java.libraries`.
-4. **Scanner:**
-   - **Projects with C#:** SonarScanner for .NET runs `begin`, `dotnet build` (each solution, else each `.csproj`) and `end`. It also analyses the other languages.
-   - **Other projects:** SonarScanner CLI.
-5. **Results:** the scheduler waits until the server has processed the report, then fetches the results through the Web API.
-
-### Parameters
-
-The CLI scanner gets its parameters in the run's `sonarqube/sonar-project.properties` (`project.settings`); the .NET scanner gets the same values as switches. The project's own `sonar-project.properties` is ignored.
-
-| Parameter | Value |
-|---|---|
-| `sonar.projectKey`, `sonar.projectName`, `sonar.projectVersion` | `code-analysis_<folder>`, folder name, commit |
-| `sonar.sourceEncoding` | `UTF-8` |
-| `sonar.scm.disabled` | `true` (the copy has no history) |
-| `sonar.exclusions` | the folders step 1 skips (`vendor`, `third_party`, `build`, `node_modules`, …), hidden folders, generated files |
-| `sonar.rust.clippy.enabled` | `false` (Clippy runs in step 2) |
-| `sonar.cs.roslyn.ignoreIssues` | `true` for C# (compiler and .NET analyzer warnings are covered by step 2) |
-| `sonar.python.version` | lower bound of `requires-python`, if set |
-| `sonar.java.source` | Java version of the build file, if set |
-| `sonar.java.binaries`, `sonar.java.libraries` | bytecode and classpath of the Java build |
-| `sonar.working.directory` | `/tmp/scannerwork` in the container |
-| `sonar.projectBaseDir`, `sonar.scanner.scanAll` | the copy, `true` (.NET scanner only) |
-
-### Quality profiles
-
-- **Default:** SonarQube's built-in "Sonar way" of each language, unchanged.
-- **Rules of other tools** stay off; no reports are imported.
-
-### Status
-
-| Status | Meaning |
-|---|---|
-| `ok` | Analysis processed by the server, results fetched |
-| `partial` | As `ok`, but Java was analysed without bytecode (build failed) or C# was not analysed (`dotnet build` failed) |
-| `failed` | The server is not up, the password is missing or wrong, the scanner failed, or the server could not process the report |
-
-### Findings
-
-- **Issues** come from `api/issues/search` (unresolved ones), security hotspots from `api/hotspots/search` (to review).
-- **Severity:** highest impact severity: `BLOCKER`/`HIGH` → `error`, `MEDIUM` → `warning`, `LOW`/`INFO` → `note`.
-- **Category:** the software quality of the highest impact (`security`, `reliability`, `maintainability`). Step 6 evaluates `security` and `reliability` (bugs) as security and `maintainability` as code quality.
-- **Subcategory:** the issue type (`bug`, `vulnerability`, `code_smell`) or `hotspot`.
-- **CWE and OWASP Top 10 2021** per rule; the rule set is the quality profile.
-
 ## Results
 
 Step 3 writes into the run folder of step 2: `OUTPUT_DIR/<project>/<date_time>Z/step3-static-analysis/`.
 
 | Path | Content |
 |---|---|
-| `summary.json` | One entry per tool: version, commands, exit codes, status, duration, rule sets or quality profiles, findings per severity and category, SonarQube's metrics and details (plugin and scanner versions, duplicated files, web interface link), notes |
-| `findings.json` | Findings of both tools: tool, rule set, rule, severity (`error`/`warning`/`note`) and the tool's severity, message, language, file, start and end position, category, subcategory, CWE, OWASP, confidence, likelihood, impact, fingerprint |
+| `summary.json` | One entry per tool run (OpenGrep, api-extraction, taint-specification): version, commands, exit codes, status, duration, rule sets, findings per severity and category, details, notes |
+| `findings.json` | The findings: tool, rule set, rule, severity (`error`/`warning`/`note`) and the tool's severity, message, language, file, start and end position, category, subcategory, CWE, OWASP, confidence, likelihood, impact, fingerprint |
 | `opengrep/` | OpenGrep's JSON and SARIF reports, stdout/stderr |
 | `taint/` | The taint analysis after IRIS (extracted APIs, labels, generated rules, `summary.json`), see [docs/taintAnalysis/README.md](../taintAnalysis/README.md#results) |
-| `sonarqube/sonar-project.properties` | The parameters of the CLI scanner |
-| `sonarqube/*.stdout.txt`, `*.stderr.txt` | Logs of the Java build and the scanner |
-| `sonarqube/api/` | Web API answers: issues, hotspots, project metrics, metrics and duplications per file, rule metadata, quality profiles, plugins, processing task |
 
 OpenGrep's severities map as `ERROR` → `error`, `WARNING` → `warning`, `INFO` → `note`. Its rule ids are shortened by the image path, e.g. `python.flask.security.injection.subprocess-injection`; the generated taint rules keep their own ids (`<language>.<cwe>`, e.g. `java.cwe-89`) and have the rule set `llm-taint`.

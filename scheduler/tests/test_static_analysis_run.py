@@ -69,7 +69,7 @@ def python_project(make_project) -> Path:
 
 
 def analyse(project: Path, tmp_path: Path, runner, config_file: Path | None = None):
-    """OpenGrep only (SonarQube: test_sonarqube.py), with opengrep-rules active by default."""
+    """OpenGrep without the taint analysis (test_taint_run.py), with opengrep-rules active by default."""
     config_file = config_file or opengrep_config(tmp_path / "config")
     return run_static_analysis(run_acceptance(project), settings(tmp_path, config_file), tmp_path / "run",
                                runner=runner, now=lambda: NOW, out=lambda _: None, tools=["OpenGrep"])
@@ -191,7 +191,7 @@ def test_missing_report_fails(make_project, tmp_path):
 @requires_git
 def test_invalid_config_and_docker_errors(make_project, tmp_path):
     project = python_project(make_project)
-    # A configuration problem stops only OpenGrep, not the step (SonarQube still runs).
+    # A configuration problem fails OpenGrep; the step itself has no error, it is only incomplete.
     result = analyse(project, tmp_path, FakeRunner(None), config_file=tmp_path / "code-analysis.toml")
     (run,) = result.tool_runs
     assert run.status is Status.FAILED and "code-analysis.toml is missing" in run.notes[0]

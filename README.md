@@ -16,8 +16,7 @@ Requirements: Docker (Docker Desktop on macOS/Windows) and, for the LLM evaluati
    In `docker/.env`, set:
    - `PROJECTS_DIR` to the folder that contains your projects. It is mounted **read-write** at the same path inside the container, so you can paste host paths unchanged. Only projects below this folder can be analyzed.
    - `OUTPUT_DIR` to the folder for the results, outside your projects. It is created if missing.
-   - `SONARQUBE_ADMIN_PASSWORD` and `SONARQUBE_DB_PASSWORD` for SonarQube (step 3). The admin password needs at least 12 characters with an uppercase and a lowercase letter, a digit and a special character. The tool sets it on SonarQube's first start; you log in with it at http://localhost:9000.
-2. Build the tool images: linters/formatters, OpenGrep, the SonarQube scanners, the dependency checks and the test images. Do this once, and again after changes in `docker/linters/`, `docker/static-analysis/`, `docker/dependencies/`, `docker/tests/` or the rule sets in `[opengrep]` of `code-analysis.toml`. It downloads the toolchains (about 5 GB; the five test images of step 5 take about 10 GB more disk space):
+2. Build the tool images: linters/formatters, OpenGrep, the dependency checks and the test images. Do this once, and again after changes in `docker/linters/`, `docker/static-analysis/`, `docker/dependencies/`, `docker/tests/` or the rule sets in `[opengrep]` of `code-analysis.toml`. It downloads the toolchains (about 5 GB; the five test images of step 5 take about 10 GB more disk space):
    ```sh
    docker compose -f docker/docker-compose.yml --profile tools build
    ```
@@ -25,7 +24,9 @@ Requirements: Docker (Docker Desktop on macOS/Windows) and, for the LLM evaluati
    ```sh
    docker compose -f docker/docker-compose.yml up -d --build
    ```
-   The scheduler container starts and waits; nothing is analyzed yet. The SonarQube server and its database start too and keep running. SonarQube needs at least 4 GB of RAM (give Docker Desktop enough memory). On Linux it also needs `sudo sysctl -w vm.max_map_count=524288` and `sudo sysctl -w fs.file-max=131072` (see SonarQube's Linux pre-installation guide).
+   The scheduler container starts and waits; nothing is analyzed yet.
+
+   Coming from a version with SonarQube (before 2026-12-18): `up -d --build --remove-orphans` also stops and removes its server and database. Their data stays in the volumes `code-analysis_sonarqube-data`, `code-analysis_sonarqube-logs` and `code-analysis_sonarqube-db` until you delete them (`docker volume rm …`); `SONARQUBE_ADMIN_PASSWORD` and `SONARQUBE_DB_PASSWORD` in `docker/.env` are no longer used.
 4. Run the tool, from any terminal and as often as you like:
    ```sh
    bin/code-analysis
@@ -33,7 +34,7 @@ Requirements: Docker (Docker Desktop on macOS/Windows) and, for the LLM evaluati
    It asks for the project path and runs the analysis inside the container. The container keeps running afterwards for the next run. To skip the prompt, pass the path: `bin/code-analysis --path /path/to/project`. To only check whether a project is accepted, without changing anything, add `--check-only`. To run only the LLM evaluation (step 6) on the results of an earlier run: `bin/code-analysis --evaluate <run folder>`.
 
    To call it from anywhere as `code-analysis`, link the script into a folder on your `PATH`, e.g. `ln -s "$PWD/bin/code-analysis" ~/.local/bin/code-analysis`. Without the script (e.g. on Windows): `docker exec -it code-analysis-scheduler code-analysis`.
-5. Stop the containers when you are done (SonarQube's data stays in Docker volumes; `down -v` would delete it):
+5. Stop the containers when you are done:
    ```sh
    docker compose -f docker/docker-compose.yml down
    ```
@@ -69,7 +70,7 @@ Language shares are bytes of source code per language, as on GitHub. Generated f
 | 3 | No package manager found for the primary language |
 | 4 | Not a git repository, or uncommitted changes |
 | 5 | Step 2 incomplete: `OUTPUT_DIR`, Docker or a tool image missing, a tool failed, or a project file could not be moved back |
-| 6 | Step 3 incomplete: OpenGrep or SonarQube failed, e.g. `[opengrep]` in `code-analysis.toml` invalid, a tool image missing or outdated, the SonarQube server not running or `SONARQUBE_ADMIN_PASSWORD` missing |
+| 6 | Step 3 incomplete: OpenGrep or the taint specification failed, e.g. `[opengrep]` in `code-analysis.toml` invalid, the OpenGrep image missing or outdated, Ollama not reachable |
 | 7 | Step 4 incomplete: Docker or a tool image missing, a dependency check failed, or a lock file could not be generated (completely) |
 | 8 | Step 5 incomplete: `[tests]` in `code-analysis.toml` invalid, Docker or a test image missing, or the tests of a suite could not be run (e.g. the build failed) or their coverage or mutation testing failed |
 | 9 | Step 6 incomplete: `[llm]` in `code-analysis.toml` invalid, Ollama unreachable or a model missing, or findings without a valid decision or an area without its summary |
@@ -178,7 +179,9 @@ After the project is accepted, the tool runs a fixed formatter and linter per la
 
 ### Static code analysis (step 3)
 
-After step 2, OpenGrep and SonarQube Community Build analyse the project in parallel, as defined in [docs/staticAnalysis/README.md](docs/staticAnalysis/README.md). Step 3 also runs when a tool of step 2 failed, and each tool runs even if the other fails.
+After step 2, OpenGrep analyses the project, as defined in [docs/staticAnalysis/README.md](docs/staticAnalysis/README.md). Step 3 also runs when a tool of step 2 failed.
+
+SonarQube Community Build was removed on 2026-12-18. On the OWASP Benchmark it added 3 true positives and 70 false positives to those of OpenGrep: score 0.633 together, 0.684 for OpenGrep alone (its results were cut off, so these are lower bounds for SonarQube). Its other findings were mostly code smells, which the linters of step 2 cover. Step 6 still evaluates the SonarQube findings of earlier runs.
 
 **OpenGrep** searches for vulnerabilities with rule sets, and with taint rules the tool makes for the project.
 - **Rules:** OpenGrep ships no rules. The rule sets are defined in `[opengrep.rulesets.<name>]` of [`code-analysis.toml`](code-analysis.toml), and `active` under `[opengrep]` lists the active ones:
@@ -190,21 +193,14 @@ After step 2, OpenGrep and SonarQube Community Build analyse the project in para
 - **What it scans:** the working tree as step 2 left it, with the files git knows. OpenGrep's built-in default ignore list applies (e.g. `tests/`, `build/`, `vendor/`, `node_modules/`), and the project's `.semgrepignore` is ignored. With `--taint-intrafile`, the rules of the rule sets follow data across functions within a file; only the generated taint rules follow it across files (`--enable-interfile`, OpenGrep 2.2.0).
 - **How it runs:** in a fresh container of `code-analysis/opengrep`, without network and with the project mounted read-only, so it cannot change the code.
 
-**SonarQube** finds bugs, code smells, vulnerabilities and duplications, and measures the code (lines, complexity).
-- **Server:** SonarQube Community Build 26.9 with PostgreSQL, started by `up -d`. Its web interface at http://localhost:9000 shows each analysed project with its history (user `admin`, `SONARQUBE_ADMIN_PASSWORD`).
-- **Languages:** C#, Java, JavaScript, TypeScript, Python and Rust, with the official analyzers.
-- **Rules:** the default quality profile "Sonar way" of each language. The project's `sonar-project.properties` is ignored, and so are the folders and generated files that steps 1 and 2 leave out.
-- **How it runs:** the scanners (`code-analysis/sonar-scanner`, `code-analysis/sonar-dotnet`) work on a copy of the project in the run folder, so the project is not changed. Java projects are compiled first with their Maven or Gradle, because SonarQube's Java analysis needs the bytecode. Projects with C# are analysed during `dotnet build`. If a build fails, the language is analysed with less precision or not at all, and the status is `partial`.
-
 **Results** for step 6 go into the same run folder:
 
 | Path | Content |
 |---|---|
-| `step3-static-analysis/summary.json` | Per tool: version, commands, exit codes, status (`ok`, `partial`, `failed`, `skipped`), duration, rule sets or quality profiles, findings per severity and category, SonarQube's metrics and duplicated files, notes |
-| `step3-static-analysis/findings.json` | Findings of both tools in one format: tool, rule set, rule, severity, message, language, file, position, category, CWE, OWASP, confidence, likelihood, impact |
+| `step3-static-analysis/summary.json` | Per tool: version, commands, exit codes, status (`ok`, `partial`, `failed`, `skipped`), duration, rule sets, findings per severity and category, notes |
+| `step3-static-analysis/findings.json` | Findings in one format: tool, rule set, rule, severity, message, language, file, position, category, CWE, OWASP, confidence, likelihood, impact |
 | `step3-static-analysis/opengrep/` | OpenGrep's JSON and SARIF reports, stdout/stderr |
 | `step3-static-analysis/taint/` | Taint analysis: extracted calls and APIs per language (`apis/`), the labels with their reasons and every request (`specs/`), the generated rules (`rules/`), `summary.json` (candidates, requests, labels per CWE, control count: how many calls the patterns of the labelled APIs match) |
-| `step3-static-analysis/sonarqube/` | SonarQube's scanner parameters and logs, and the Web API answers (`api/`: issues, hotspots, metrics, duplications, rules) |
 
 **Docker socket on Linux:** the scheduler needs the group of `/var/run/docker.sock` to start containers. The default (991) fits Docker Desktop. On Linux, set `DOCKER_SOCKET_GID` in `docker/.env` to the output of `stat -c %g /var/run/docker.sock`; the tool prints the right value if it is wrong.
 
@@ -267,7 +263,7 @@ After step 4, the tool finds and runs the project's tests, measures their covera
 
 After step 5, two local models evaluate the results, as defined in [docs/LLMAudit/README.md](docs/LLMAudit/README.md):
 - **Areas:**
-  - security: step 4, and the findings of step 3 that OpenGrep or SonarQube classify as security issues or bugs (`security`, `correctness`, `reliability`) or do not classify;
+  - security: step 4, and the findings of step 3 that OpenGrep classifies as security issues or bugs (`security`, `correctness`; `reliability` of SonarQube in earlier runs) or does not classify;
   - code quality: step 2, and the other findings of step 3 (maintainability, best practice, portability, …);
   - test quality: step 5.
 - **The tool** assigns ids, merges duplicate findings (also across tools), groups the code quality findings by tool, rule and scope, and counts.
@@ -291,7 +287,7 @@ The container reaches Ollama at `http://host.docker.internal:11434` (change it w
 
 ### Network
 
-All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates, NuGet packages, or Maven and Gradle dependencies for the builds of C# and Java). The OpenGrep container of step 3 has no network: its rules are part of the image or generated in the run folder. The taint specification of step 3 reaches Ollama from the scheduler, like step 6. The SonarQube scanners use the network to reach the server (`http://sonarqube:9000`) and, for builds, the dependencies. The SonarQube server is published only on `127.0.0.1:9000`. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
+All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates, NuGet packages, or Maven and Gradle dependencies for the builds of C# and Java). The OpenGrep container of step 3 has no network: its rules are part of the image or generated in the run folder. The taint specification of step 3 reaches Ollama from the scheduler, like step 6. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
 
 ### Development
 
@@ -302,7 +298,7 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-Step 6 and the taint specification of step 3 are tested with a fake Ollama. The integration tests of steps 2 to 5 run the real tool images and are skipped by default; those of steps 4 and 5 need internet access. The SonarQube tests also need the running server (`up -d`) and `SONARQUBE_ADMIN_PASSWORD` (environment or `docker/.env`). They need a folder that Docker can mount; on macOS the temporary folder is not shared, so use one below your home folder:
+Step 6 and the taint specification of step 3 are tested with a fake Ollama. The integration tests of steps 2 to 5 run the real tool images and are skipped by default; those of steps 4 and 5 need internet access. They need a folder that Docker can mount; on macOS the temporary folder is not shared, so use one below your home folder:
 
 ```sh
 CODE_ANALYSIS_DOCKER_TEST_DIR=~/code-analysis-results/_itest .venv/bin/pytest -m docker

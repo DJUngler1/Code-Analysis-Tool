@@ -2,11 +2,10 @@
 
 This document defines the taint analysis of step 3 (see `docs/toolflow_en.png`). It follows IRIS (Li et al., "IRIS: LLM-Assisted Static Analysis for Detecting Security Vulnerabilities", ICLR 2025): the APIs a project calls are extracted, a language model labels them as taint sources and sinks for one CWE at a time, and the static analysis runs with these specifications. Rule sets know only the sources and sinks their authors wrote down; the generated rules cover the libraries the project actually uses.
 
-It runs in the OpenGrep thread of step 3, before the OpenGrep scan; SonarQube runs in parallel as before. Since 2026-12-18.
+It runs in step 3, before the OpenGrep scan. Since 2026-12-18 (SonarQube, which ran in parallel, was removed the same day).
 
 ```
-Step 3 ─┬─ OpenGrep: 3a API extraction → 3b taint specification (Ollama) → 3c rules → scan (rule sets + llm-taint)
-        └─ SonarQube
+Step 3 ── OpenGrep: 3a API extraction → 3b taint specification (Ollama) → 3c rules → scan (rule sets + llm-taint)
 ```
 
 | Part | `summary.json` entry | What happens |

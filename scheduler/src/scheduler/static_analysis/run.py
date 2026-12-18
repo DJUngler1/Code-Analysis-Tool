@@ -11,11 +11,11 @@ folder of step 2:
     opengrep/         OpenGrep's JSON and SARIF reports, stdout/stderr
     taint/            taint analysis after IRIS: extracted APIs, labels of the reasoning model, generated rules
                       (scheduler/taint/run.py)
-    sonarqube/        SonarQube: scanner parameters and logs, Web API answers (api/)
 
-OpenGrep and SonarQube run in parallel; a tool that fails doesn't stop the other.
-Before its scan, the OpenGrep thread extracts the APIs of the project and lets
-the reasoning model label them (entries api-extraction and taint-specification).
+The only tool is OpenGrep (SonarQube was removed on 2026-12-18). Before its
+scan the tool extracts the APIs of the project and lets the reasoning model
+label them (entries api-extraction and taint-specification). TOOLS stays a
+list, so another tool can run in parallel again.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ from scheduler.config import Settings
 from scheduler.linting.docker import DockerError, DockerRunner, ToolRunner
 from scheduler.linting.model import Status
 from scheduler.linting.run import mount_root
-from scheduler.static_analysis import sonarqube
 from scheduler.static_analysis.context import AnalysisContext
 from scheduler.static_analysis.model import AnalysisResult, AnalysisRun
 
@@ -54,7 +53,6 @@ def run_opengrep_with_taint(ctx: AnalysisContext) -> list[AnalysisRun]:
 
 TOOLS: tuple[tuple[str, Tool], ...] = (
     ("OpenGrep", run_opengrep_with_taint),
-    ("SonarQube", sonarqube.run_sonarqube),
 )
 
 
@@ -67,8 +65,6 @@ def run_static_analysis(
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     out: Callable[[str], None] = print,
     tools: Sequence[str] | None = None,
-    sonar_api: Callable | None = None,
-    sleep: Callable[[float], None] = time.sleep,
     ollama: Callable[[str], object] | None = None,
 ) -> AnalysisResult:
     """Run the tools of step 3 in parallel; `tools` selects some by label (tests)."""
@@ -98,8 +94,6 @@ def run_static_analysis(
         runner=runner,
         settings=settings,
         out=locked_out,
-        sonar_api=sonar_api,
-        sleep=sleep,
         ollama=ollama,
     )
     selected = [(label, body) for label, body in TOOLS if tools is None or label in tools]
@@ -179,7 +173,6 @@ def _tool_summary(run: AnalysisRun) -> dict:
         "findings": len(run.findings),
         "findings_by_severity": _count(finding.severity for finding in run.findings),
         "findings_by_category": _count(finding.category or "none" for finding in run.findings),
-        "measures": run.measures,
         "details": run.details,
         "notes": run.notes,
         "output_dir": run.output_dir,

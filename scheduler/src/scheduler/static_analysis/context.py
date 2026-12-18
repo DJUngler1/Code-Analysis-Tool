@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +10,6 @@ from scheduler.acceptance import AcceptanceResult
 from scheduler.acceptance.languages import EXTENSION_TO_LANGUAGE
 from scheduler.config import Settings
 from scheduler.linting.docker import ToolRunner
-from scheduler.static_analysis.sonar_api import SonarApi
 
 
 @dataclass
@@ -25,9 +23,6 @@ class AnalysisContext:
     runner: ToolRunner
     settings: Settings
     out: Callable[[str], None] = print
-    # Tests replace the SonarQube Web API and the waiting.
-    sonar_api: Callable[..., SonarApi] | None = None
-    sleep: Callable[[float], None] = time.sleep
     # Tests replace the Ollama client of the taint specification: base URL -> client.
     ollama: Callable[[str], object] | None = None
 

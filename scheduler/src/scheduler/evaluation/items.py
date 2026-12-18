@@ -3,8 +3,8 @@
 Every item has an id, a kind and the facts the models see (`data`). Python
 decides what is deterministic:
 - security: the findings of step 4 and those of step 3 whose tool category
-  is security, correctness (bugs, OpenGrep) or reliability (bugs, SonarQube),
-  or that have no category, get an id (S-0001 = the first finding of step 3's
+  is security, correctness (bugs, OpenGrep) or reliability (bugs, SonarQube
+  in runs before 2026-12-18), or that have no category, get an id (S-0001 = the first finding of step 3's
   findings.json, D-0001). Bugs can have security consequences: better rated
   too high than overlooked.
   Duplicates are grouped: static findings at overlapping lines of the same
@@ -54,7 +54,8 @@ _DECLARATION = re.compile(r"^\s*(export\s+|public\s+|protected\s+|private\s+|int
                           r"|final\s+|async\s+|pub(\([^)]*\))?\s+|default\s+)*"
                           r"(class|interface|record|enum|struct|trait|impl|def|fn|function|module|namespace)\b")
 # Categories of step 3 evaluated as security; a finding without a category is, too.
-# correctness (OpenGrep) and reliability (SonarQube) are bugs, which can have security consequences.
+# correctness (OpenGrep) and reliability (SonarQube, in runs before 2026-12-18) are bugs, which can have security
+# consequences. reliability stays, so that earlier runs are evaluated as before.
 SECURITY_CATEGORIES = ("security", "correctness", "reliability")
 SEVERITY_RANK = {"critical": 5, "high": 4, "error": 4, "medium": 3, "warning": 3, "low": 2, "note": 2,
                  "info": 1, "unknown": 1}

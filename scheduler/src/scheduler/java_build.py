@@ -1,7 +1,7 @@
-"""Compile Java on a copy of the project with its own Maven or Gradle build (steps 2 and 3).
+"""Compile Java on a copy of the project with its own Maven or Gradle build (step 2).
 
-Step 2 gives PMD the classpath (type information), step 3 gives SonarQube the
-bytecode and the libraries. Both run the same commands on the top-most builds:
+Step 2 gives PMD the classpath (type information); step 5 finds the builds with
+java_build_roots. The commands run on the top-most builds:
 Maven `compile dependency:build-classpath`, Gradle `classes` and a task of
 GRADLE_INIT_SCRIPT that writes the compile classpath. Tests are not compiled.
 """
@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 GRADLE_INIT_SCRIPT = """\
-// Code-Analysis-Tool: writes each Java project's compile classpath for SonarQube.
+// Code-Analysis-Tool: writes each Java project's compile classpath for PMD.
 allprojects {
     plugins.withId('java') {
         def classpath = project.sourceSets.main.compileClasspath

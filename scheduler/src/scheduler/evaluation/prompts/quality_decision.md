@@ -1,7 +1,7 @@
 # Code quality – decision
 
 Prompt of the reasoning model (/api/chat with a JSON schema) for the lint
-findings of step 2 and the findings of step 3 (OpenGrep, SonarQube) whose tool
+findings of step 2 and the findings of step 3 (OpenGrep) whose tool
 category is not security, correctness or reliability (maintainability,
 best-practice, portability, performance, ...). The tool groups the findings by
 tool, rule and scope; each question is one group. Sections as in

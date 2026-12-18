@@ -19,7 +19,7 @@ from pathlib import Path
 from scheduler.acceptance import AcceptanceResult
 from scheduler.acceptance.package_managers import PackageManagerHit
 from scheduler.linting.files import source_files
-from scheduler.static_analysis.sonarqube import java_build_roots
+from scheduler.java_build import java_build_roots
 from scheduler.testing.model import Suite
 
 MAX_READ_BYTES = 2_000_000  # longer files are only read up to here

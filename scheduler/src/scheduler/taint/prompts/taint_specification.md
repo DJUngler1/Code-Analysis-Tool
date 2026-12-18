@@ -28,6 +28,10 @@ itself.
 
 {{ANSWER}}
 
+If the API is in a part that the threat model bellow names as not shipped it is not relevant.
+
+{{THREAT_MODEL}}
+
 ## Question
 
 {{CWE_TITLE}} (CWE-{{CWE_ID}}): {{CWE_DESCRIPTION}}

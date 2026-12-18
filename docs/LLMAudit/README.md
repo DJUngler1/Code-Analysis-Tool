@@ -4,7 +4,7 @@ This document defines step 6 of the workflow, "LLM evaluation" and "Final audit"
 
 | Area | Results of | Question |
 |---|---|---|
-| Security | Step 4 (OSV-Scanner, package manager audits) and the findings of step 3 (OpenGrep, SonarQube) that their tool classifies as security issues or bugs (`security`, `correctness`, `reliability`), or not at all | Which findings are real security issues of the shipped product? |
+| Security | Step 4 (OSV-Scanner, package manager audits) and the findings of step 3 (OpenGrep; SonarQube in runs before 2026-12-18) that their tool classifies as security issues or bugs (`security`, `correctness`, `reliability`), or not at all | Which findings are real security issues of the shipped product? |
 | Code quality | Step 2 (linters and formatters) and the other findings of step 3 (maintainability, best practice, portability, performance, …) | Which findings matter, and what did the formatters change? |
 | Test quality | Step 5 (tests, coverage, mutation testing) | Do the tests work, and what do they miss? |
 
@@ -117,9 +117,9 @@ The tool reads the results of steps 2 to 5 from the run folder and builds the it
 | Test quality | Source file the tests did not load or cover to less than `weak_line_rate` (half) of its lines | `F-0001` | `step5-tests/coverage.json`, `mutants.json` |
 | Test quality | Mutant the tests ran but did not detect (`Survived`) | `M-0001` | `step5-tests/mutants.json` |
 
-**Findings of step 3** are divided by their tool's own classification, the `category` in `findings.json` (see [static analysis](../staticAnalysis/README.md)): OpenGrep takes it from the rule's metadata, SonarQube from the software quality of the issue's highest impact (security hotspots are always `security`).
+**Findings of step 3** are divided by their tool's own classification, the `category` in `findings.json` (see [static analysis](../staticAnalysis/README.md)): OpenGrep takes it from the rule's metadata. In runs before 2026-12-18, SonarQube took it from the software quality of the issue's highest impact (security hotspots are always `security`); step 6 evaluates these runs as before.
 - `security`: security.
-- `correctness` (OpenGrep) and `reliability` (SonarQube): security as well. Both mean bugs, and bugs can have security consequences; a finding rated too high is better than one overlooked. Examples: OpenGrep's `double_goto` (the pattern of the "goto fail" bug in a TLS check) and `tempfile-insecure` (`tempfile.mktemp`) are `correctness` rules without a CWE; SonarQube's `S8786` (a regular expression with super-linear backtracking) is `reliability`.
+- `correctness` (OpenGrep) and `reliability` (SonarQube, earlier runs): security as well. Both mean bugs, and bugs can have security consequences; a finding rated too high is better than one overlooked. Examples: OpenGrep's `double_goto` (the pattern of the "goto fail" bug in a TLS check) and `tempfile-insecure` (`tempfile.mktemp`) are `correctness` rules without a CWE; SonarQube's `S8786` (a regular expression with super-linear backtracking) is `reliability`.
 - No category: security. Without a category the tool cannot tell, so the finding stays where it is checked more strictly.
 - Every other category (`maintainability`, `best-practice`, `portability`, `performance`, …): code quality, grouped like the lint findings.
 

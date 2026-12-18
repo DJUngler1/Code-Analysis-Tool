@@ -21,7 +21,7 @@ OSV-Scanner reads lock files, not plain manifests. A missing lock file is genera
 | Cargo | `Cargo.lock` of the top-most `Cargo.toml` | `cargo generate-lockfile` | `lint-rust` |
 | NuGet | `packages.lock.json` per project | `dotnet restore <target> --use-lock-file` (each solution, else each `.csproj`) | `lint-dotnet` |
 | Maven | – | – (OSV-Scanner resolves `pom.xml` transitively) | – |
-| Gradle | `gradle.lockfile` per module | `gradle codeAnalysisLock --write-locks` with an init script (`gradlew` if present), see below | `sonar-scanner` |
+| Gradle | `gradle.lockfile` per module | `gradle codeAnalysisLock --write-locks` with an init script (`gradlew` if present), see below | `test-java` |
 | Poetry | `poetry.lock` | `poetry lock` | `audit-python` |
 | Pipenv | `Pipfile.lock` | `pipenv lock` | `audit-python` |
 | uv, PDM | `uv.lock`, `pdm.lock` | – (step 1 detects them by their lock file) | – |

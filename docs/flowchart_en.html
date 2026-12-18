@@ -92,7 +92,7 @@
 <div class="tp-ar">↓</div>
 
 <div class="tp-ph">
-  <p class="tp-pt">3 · Static code analysis (parallel)</p>
+  <p class="tp-pt">3 · Static code analysis</p>
   <div class="tp-row">
     <div class="tp-col">
       <div class="tp-n"><b>API extraction</b><span>Calls and the type or module of their receiver, per language · external APIs are the candidates</span></div>
@@ -101,9 +101,8 @@
       <div class="tp-ar">↓</div>
       <div class="tp-n"><b>OpenGrep</b><span>Rule sets (taint across functions within a file) + generated taint rules (llm-taint, across files) · 7 Top 25 CWEs + 3 of the benchmark</span></div>
     </div>
-    <div class="tp-n"><b>SonarQube Community</b><span>Simple vulns, code smells, bugs, duplicates</span></div>
   </div>
-  <p class="tp-note">Every finding keeps its tool's category: security, maintainability, reliability, correctness, best practice, …</p>
+  <p class="tp-note">Every finding keeps the category of its rule: security, correctness, best practice, maintainability, performance, …</p>
 </div>
 <div class="tp-ar">↓</div>
 
@@ -137,14 +136,14 @@
 
 <div class="tp-ph llm">
   <p class="tp-pt">6 · LLM evaluation via Ollama (local or cloud models, check costs)</p>
-  <div class="tp-n d tp-gap"><b>Static finding (step 3): security issue or bug, or no category?</b><span>The tool's own category · security, correctness, reliability or none → Security · others (maintainability, best practice, portability, …) → Code quality</span></div>
-  <div class="tp-n tp-gap"><b>Prepare the findings (tool)</b><span>Merge duplicates across tools · group code quality findings by rule · add the code of each finding</span></div>
+  <div class="tp-n d tp-gap"><b>Static finding (step 3): security issue or bug, or no category?</b><span>The rule's own category · security, correctness or none → Security · others (maintainability, best practice, portability, …) → Code quality</span></div>
+  <div class="tp-n tp-gap"><b>Prepare the findings (tool)</b><span>Merge duplicates (same place, same rule or CWE) · group code quality findings by rule · add the code of each finding</span></div>
   <div class="tp-n d"><b>Security only: noise according to the threat model?</b><span>Optional pre-filter by a decision model ([llm.prefilter]) · sure (probability ≥ 0.8) → dropped, listed in the audit · everything else → reasoning model</span></div>
   <div class="tp-ar">↓</div>
   <p class="tp-pt">The reasoning model decides every finding: label, reason, recommendation, review hint</p>
   <div class="tp-row">
-    <div class="tp-n"><b>Security</b><span>OSV, package manager audits and the OpenGrep / SonarQube security and bug findings · real, false positive or noise? · with the code and the confirmed threat model</span></div>
-    <div class="tp-n"><b>Code quality</b><span>Linter results and the other OpenGrep / SonarQube findings, one decision per rule and scope · real, false positive or noise? · check naming · assess project structure</span></div>
+    <div class="tp-n"><b>Security</b><span>OSV, package manager audits and the OpenGrep security and bug findings · real, false positive or noise? · with the code and the confirmed threat model</span></div>
+    <div class="tp-n"><b>Code quality</b><span>Linter results and the other OpenGrep findings, one decision per rule and scope · real, false positive or noise? · check naming · assess project structure</span></div>
     <div class="tp-n"><b>Test quality</b><span>Failed tests: project or environment? · untested files: critical or not? · surviving mutants: test gap?</span></div>
   </div>
   <div class="tp-ar">↓</div>

@@ -1,6 +1,6 @@
 # Test image for Java (step 5): JDK, Maven and Gradle to run the tests of
 # Maven and Gradle builds (projects with a wrapper use mvnw/gradlew instead).
-# Same JDK and build tool versions as the build for SonarQube in step 3.
+# Step 4 also uses it to write Gradle lockfiles (dependencies/lockfiles.py).
 # Definition: docs/testAnalysis/README.md
 FROM eclipse-temurin:21-jdk-noble
 

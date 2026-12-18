@@ -22,7 +22,7 @@ from scheduler.linting.session import last_lines, slug
 NODE_IMAGE = "code-analysis/lint-node:latest"
 RUST_IMAGE = "code-analysis/lint-rust:latest"
 DOTNET_IMAGE = "code-analysis/lint-dotnet:latest"
-JAVA_IMAGE = "code-analysis/sonar-scanner:latest"  # JDK 21 and Gradle
+JAVA_IMAGE = "code-analysis/test-java:latest"  # JDK 21 and Gradle (the test image of step 5)
 PYTHON_IMAGE = "code-analysis/audit-python:latest"
 LOCKFILES_DIR = "lockfiles"
 LOG_DIR = "lockfile-logs"

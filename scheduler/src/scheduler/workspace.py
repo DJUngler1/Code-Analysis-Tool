@@ -22,7 +22,7 @@ def prepare_workspace(project: Path, workspace: Path) -> int:
 
     All of them, also vendored and generated ones: builds may need them. The
     copy becomes a git repository of its own (nothing committed), so that tools
-    that rely on git (SonarQube's text sensor) see all files.
+    that rely on git see all files.
     Returns the number of files copied.
     """
     shutil.rmtree(workspace, ignore_errors=True)

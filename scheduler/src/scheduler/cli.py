@@ -137,7 +137,7 @@ def _run(path_arg: str | None, settings: Settings, *, check_only: bool = False) 
     copy_to_run(linting.run_dir, threat_model)
 
     # Runs even if a linter failed: the analysis does not depend on step 2.
-    print("\nStep 3 – static code analysis (OpenGrep and SonarQube, in parallel) ...\n")
+    print("\nStep 3 – static code analysis (OpenGrep, with the taint analysis after IRIS) ...\n")
     analysis = run_static_analysis(result, settings, linting.run_dir)
     print(format_analysis(analysis))
 
@@ -324,8 +324,6 @@ def format_analysis(result: AnalysisResult) -> str:
         for run in result.tool_runs:
             if run.rulesets:
                 lines.append(f"Rule sets of {run.tool}: " + ", ".join(_ruleset_label(entry) for entry in run.rulesets))
-            if web := run.details.get("web_interface"):
-                lines.append(f"SonarQube web interface: {web}")
             if stats := run.details.get("statistics"):  # taint specification
                 labels = ", ".join(f"{count} {label}s" for label, count in stats["labels"].items())
                 lines.append(f"Taint specification ({run.version}): {stats['requests']} requests, {labels}; "
@@ -341,7 +339,7 @@ def format_analysis(result: AnalysisResult) -> str:
 
 
 def _ruleset_label(entry: dict) -> str:
-    """"opengrep-rules (f1d2b56)" for OpenGrep, "Sonar way (py)" for SonarQube's quality profiles."""
+    """"opengrep-rules (f1d2b56)": name and short commit; or the language of a rule set without a commit."""
     detail = str(entry["commit"])[:7] if entry.get("commit") else entry.get("language", "")
     return f"{entry['name']} ({detail})" if detail else str(entry["name"])
 
