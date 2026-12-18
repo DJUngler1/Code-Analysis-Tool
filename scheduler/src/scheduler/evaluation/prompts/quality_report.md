@@ -11,6 +11,13 @@ example diff. The texts of the groups come from the decisions
 (quality_decision.md). The model only summarizes. Sections as in
 security_report.md; this introduction is not sent.
 
+**TODO for the user (18.12.2026):** as in security_report.md: the summary sees
+the rule of every group (`{{ENTRIES}}`); its text must not name the ids of
+OpenGrep rules or quote their messages. Add the instruction to `## System` and
+test it on a sample of audit.md.
+Note: the line "Keep labels, tool names, ids, rule ids ... unchanged" in
+`## System` asks for the rule ids so far; it has to say this differently.
+
 ## System
 
 You are a senior software engineer writing the code quality report for a software project. The tool has grouped the findings of static analysis and linters by tool, rule and scope. Another agent has already checked each group and decided its label, title and reason.

@@ -7,6 +7,13 @@ best-practice, portability, performance, ...). The tool groups the findings by
 tool, rule and scope; each question is one group. Sections as in
 security_decision.md; this introduction is not sent.
 
+**TODO for the user (18.12.2026):** as in security_decision.md: the model sees
+the rule id and the messages of OpenGrep groups; its texts must not quote the
+messages or name the rule id. Add the instruction to `## Answer` and test it
+on a sample of audit.md.
+Note: the line "Keep labels, tool names, ids, rule ids ... unchanged" in
+`## Answer` asks for the rule ids so far; it has to say this differently.
+
 ## Context
 
 You triage the code quality findings of static analysis and linters that run for a software project. Each question shows one group of findings: the same tool and rule in files of the same scope, with the number of findings, the messages and samples with code. Choose exactly one label for the whole group.

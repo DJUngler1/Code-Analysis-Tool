@@ -10,6 +10,14 @@ numbers the entries. Their texts come from the decisions
 (security_decision.md). The model only summarizes, in one request.
 The tool reads the sections below; this introduction is not sent.
 
+**TODO for the user (18.12.2026):** The summary sees the rule ids of the
+entries (`rules` in the facts, evaluation/report.py `_subject`), and its text
+goes into the audit as written, which leaves out the ids of OpenGrep rules.
+Add an instruction to `## System` not to name rule ids or quote rule messages,
+and test it on a sample of audit.md.
+Note: the line "Keep labels, tool names, ids, rule ids ... unchanged" in
+`## System` asks for the rule ids so far; it has to say this differently.
+
 ## System
 
 You are a security analyst writing the security report for a software project. The findings come from static code analysis and dependency checks. Another agent has already checked each finding and decided its label, title and reason.
