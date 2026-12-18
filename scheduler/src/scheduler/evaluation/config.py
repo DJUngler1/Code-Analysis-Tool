@@ -1,5 +1,6 @@
 """[llm], [llm.input], [llm.prefilter], [llm.reasoning], [llm.reasoning.<area>] and [llm.threat_model] of
-code-analysis.toml.
+code-analysis.toml. [llm.reasoning.taint] holds the values of the taint specification in step 3
+(scheduler.taint), which uses the reasoning model too.
 
 Every key has a default, so a missing key or section is fine. Unknown keys are
 errors: a typo would otherwise be ignored silently. So are the tables of
@@ -15,6 +16,8 @@ from pathlib import Path
 from scheduler.tool_config import ConfigFileError, flag, number, read_config, section, text, whole_number
 
 AREAS = ("security", "code_quality", "test_quality")
+# Tables under [llm.reasoning] besides the areas: the taint specification of step 3.
+OTHER_REASONING_TABLES = ("taint",)
 MAX_QUESTIONS = 64  # limit of Ollama's decision endpoint
 MAX_REQUEST_KIB = 64  # local limit of the decision endpoint (text and questions)
 # Keys of [llm] itself; base_url is read by scheduler.config (OLLAMA_BASE_URL overrides it).
@@ -143,7 +146,7 @@ class LlmConfig:
     threat_model: ThreatModelConfig = field(default_factory=ThreatModelConfig)
 
     def reasoning_for(self, area: str) -> ReasoningConfig:
-        """The reasoning model's settings for one area: [llm.reasoning] with the area's own values."""
+        """The reasoning model's settings for one area (or "taint"): [llm.reasoning] with the area's own values."""
         return replace(self.reasoning, **self.reasoning_overrides.get(area, {}))
 
     def models(self) -> dict[str, str]:
@@ -170,9 +173,9 @@ def load_config(path: Path | None) -> LlmConfig:
         reasoning = _reasoning(reasoning_table, path, "llm.reasoning", ReasoningConfig())
         overrides = {}
         for area in [key for key, value in reasoning_table.items() if isinstance(value, dict)]:
-            if area not in AREAS:
+            if area not in AREAS + OTHER_REASONING_TABLES:
                 raise ConfigFileError(f"{path}: [llm.reasoning.{area}] is not an area; use one of "
-                                      f"{', '.join(AREAS)}.")
+                                      f"{', '.join(AREAS + OTHER_REASONING_TABLES)}.")
             table = reasoning_table[area]
             if "model" in table:
                 raise ConfigFileError(f"{path}: llm.reasoning.{area}.model is not possible: all areas use the "

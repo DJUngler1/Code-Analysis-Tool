@@ -14,15 +14,18 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_RULESETS = ("opengrep-rules",)
 
 
-def opengrep_config(folder: Path, rulesets: tuple[str, ...] = DEFAULT_RULESETS) -> Path:
+def opengrep_config(folder: Path, rulesets: tuple[str, ...] = DEFAULT_RULESETS, *, taint: bool = False) -> Path:
     """A copy of code-analysis.toml in `folder` with the given active OpenGrep rule sets; returns the file.
 
-    Keeps the tests independent of the rule sets the user has activated.
+    Keeps the tests independent of the rule sets the user has activated. The taint analysis of step 3 is off
+    unless `taint` is set (it needs Ollama; tests of it: test_taint_*.py).
     """
     text = (REPOSITORY / "code-analysis.toml").read_text()
     active = ", ".join(f'"{name}"' for name in rulesets)
     text, count = re.subn(r"(?m)^active = \[.*\]$", f"active = [{active}]", text)
     assert count == 1, "code-analysis.toml: no `active = [...]` line"
+    text, count = re.subn(r"(?m)^(\[taint\]\n)enabled = true$", rf"\1enabled = {str(taint).lower()}", text)
+    assert count == 1, "code-analysis.toml: no `enabled = true` at the start of [taint]"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "code-analysis.toml"
     path.write_text(text)

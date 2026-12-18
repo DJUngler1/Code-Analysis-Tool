@@ -21,6 +21,7 @@ where = ["src"]
 # The prompts of step 6 are read at run time (importlib.resources).
 [tool.setuptools.package-data]
 "scheduler.evaluation" = ["prompts/*.md"]
+"scheduler.taint" = ["prompts/*.md", "cwes.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

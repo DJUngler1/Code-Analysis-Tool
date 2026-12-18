@@ -216,7 +216,8 @@ def prompt_for_project(settings: Settings) -> Path | None:
 
 
 def required_models(settings: Settings) -> tuple[str, ...]:
-    """The models step 6 needs ([llm.prefilter], if it is on, and [llm.reasoning]); none if [llm] is invalid (step 6
+    """The models steps 3 and 6 need ([llm.prefilter], if it is on, and [llm.reasoning], which also makes the taint
+    specification of step 3); none if [llm] is invalid (step 6
     reports it)."""
     try:
         config = load_llm_config(settings.config_file)
@@ -229,7 +230,8 @@ def describe_ollama(status: OllamaStatus, required: Sequence[str] = ()) -> str:
     if not status.reachable:
         return (
             f"Warning: Ollama is not reachable at {status.base_url} ({status.error}).\n"
-            "         The acceptance check works without it; the LLM evaluation (step 6) needs it."
+            "         The acceptance check works without it; the taint specification (step 3) and the LLM\n"
+            "         evaluation (step 6) need it."
         )
     if not status.models:
         text = f"Ollama: reachable at {status.base_url} (no models installed)"
@@ -242,7 +244,7 @@ def describe_ollama(status: OllamaStatus, required: Sequence[str] = ()) -> str:
     missing = [model for model in dict.fromkeys(required) if model_key(model) not in installed]
     if missing:
         commands = "; ".join(f"ollama pull {model}" for model in missing)
-        text += (f"\nWarning: step 6 needs {', '.join(missing)}, not installed in Ollama.\n"
+        text += (f"\nWarning: steps 3 and 6 need {', '.join(missing)}, not installed in Ollama.\n"
                  f"         Install on the host with: {commands}")
     return text
 
@@ -324,6 +326,10 @@ def format_analysis(result: AnalysisResult) -> str:
                 lines.append(f"Rule sets of {run.tool}: " + ", ".join(_ruleset_label(entry) for entry in run.rulesets))
             if web := run.details.get("web_interface"):
                 lines.append(f"SonarQube web interface: {web}")
+            if stats := run.details.get("statistics"):  # taint specification
+                labels = ", ".join(f"{count} {label}s" for label, count in stats["labels"].items())
+                lines.append(f"Taint specification ({run.version}): {stats['requests']} requests, {labels}; "
+                             "rules in taint/rules, labels with reasons in taint/specs/labels.json")
         failed = [run.tool for run in result.tool_runs if run.status is Status.FAILED]
         if failed:
             lines.append(f"Failed: {', '.join(failed)} (see the notes above and summary.json).")

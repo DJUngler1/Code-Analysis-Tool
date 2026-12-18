@@ -28,6 +28,8 @@ class AnalysisContext:
     # Tests replace the SonarQube Web API and the waiting.
     sonar_api: Callable[..., SonarApi] | None = None
     sleep: Callable[[float], None] = time.sleep
+    # Tests replace the Ollama client of the taint specification: base URL -> client.
+    ollama: Callable[[str], object] | None = None
 
     @property
     def languages(self) -> tuple[str, ...]:

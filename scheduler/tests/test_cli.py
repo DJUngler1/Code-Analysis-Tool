@@ -549,6 +549,6 @@ def test_ollama_line_names_missing_models():
     text = describe_ollama(status, ("pplx-decider-flash:latest", "qwen3.8"))
     assert text.startswith("Ollama: reachable at http://ollama (2 models: qwen3.8:latest, llama3.2:3b)")
     warning = text.split("\n", 1)[1]
-    assert warning == ("Warning: step 6 needs pplx-decider-flash:latest, not installed in Ollama.\n"
+    assert warning == ("Warning: steps 3 and 6 need pplx-decider-flash:latest, not installed in Ollama.\n"
                        "         Install on the host with: ollama pull pplx-decider-flash:latest")
     assert "Warning" not in describe_ollama(status, ("qwen3.8",))

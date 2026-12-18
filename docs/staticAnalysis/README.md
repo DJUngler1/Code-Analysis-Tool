@@ -6,9 +6,9 @@ As in step 2, the tools run with fixed settings and ignore the analysed project'
 
 ## OpenGrep
 
-OpenGrep matches rules (Semgrep rule format) against the code, including taint rules that follow data from a source (e.g. a request parameter) to a sink (e.g. a shell command).
+OpenGrep matches rules (Semgrep rule format) against the code, including taint rules that follow data from a source (e.g. a request parameter) to a sink (e.g. a shell command). Besides the [rule sets](#rule-sets), it runs the taint rules the tool generates for the project after IRIS (rule set `llm-taint`, defined in [docs/taintAnalysis/README.md](../taintAnalysis/README.md)).
 
-- **Version:** OpenGrep 1.33.1 (release binary, checked against its SHA-256 digest).
+- **Version:** OpenGrep 2.2.0 of 2026-12-16 (release binary `opengrep_linux_x86` / `opengrep_linux_aarch64`, checked against its SHA-256 digest). Until 2026-12-18 the tool used 1.33.1; 2.x brings taint analysis across files (`--enable-interfile`, since 2.0.0) and no longer contains Python.
 - **Image:** `code-analysis/opengrep` (`docker/static-analysis/opengrep/Dockerfile`). It contains the binary and the active [rule sets](#rule-sets).
 - **Container:** no network, the project mounted read-only, the output folder writable.
 
@@ -17,26 +17,30 @@ OpenGrep matches rules (Semgrep rule format) against the code, including taint r
 ```bash
 opengrep scan \
   --config <rule folder> [--config <rule folder> …] \
+  [--config <run>/step3-static-analysis/taint/rules --enable-interfile] \
   --taint-intrafile \
+  --semgrepignore-filename .code-analysis-no-semgrepignore \
   --disable-version-check \
   --json-output=<output>/opengrep.json \
   --sarif-output=<output>/opengrep.sarif \
   .
 ```
 
-It runs in the project folder with `SEMGREP_R2C_INTERNAL_EXPLICIT_SEMGREPIGNORE=/opt/code-analysis/opengrep/default.semgrepignore`.
+It runs in the project folder.
 
 | Option | Purpose |
 |---|---|
 | `--config <rule folder>` | One per rule folder of the active rule sets that covers a language of the project (primary language and every other supported language of step 1) |
-| `--taint-intrafile` | Follows taint across functions within a file (not across files) |
+| `--config <run>/…/taint/rules` | The generated taint rules (only if the taint analysis labelled a source and a sink) |
+| `--enable-interfile` | With the generated rules and `[taint] interfile`: rules with the option `taint_interfile: true` follow taint across files. Only the generated rules have it; the rules of the rule sets stay within files, as before |
+| `--taint-intrafile` | Follows taint across functions within a file |
 | `--disable-version-check` | No request to the internet |
 | `--json-output`, `--sarif-output` | Raw reports; the JSON report is the source of `findings.json` |
-| `SEMGREP_R2C_INTERNAL_EXPLICIT_SEMGREPIGNORE` | OpenGrep's own default ignore list instead of the project's `.semgrepignore` |
+| `--semgrepignore-filename .code-analysis-no-semgrepignore` | OpenGrep reads the ignore file of this name at the project root; no project has one, so OpenGrep's built-in default list applies instead of the project's `.semgrepignore`. (OpenGrep 1.x took the list from a file named by `SEMGREP_R2C_INTERNAL_EXPLICIT_SEMGREPIGNORE`; 2.x has no such variable, the default list is built in, `src/targeting/Semgrepignore.ml`.) |
 
 ### What is scanned
 
-- **Files known to git.** `.gitignore` applies.
+- **Files known to git.** In a git project OpenGrep scans the files git lists, so files that `.gitignore` excludes are not scanned.
 - **Not scanned:** OpenGrep's default ignore list: `build/`, `vendor/`, `dist/`, `*.min.js`, `.env/`, `.tox/`, `node_modules/`, `.npm/`, `.yarn/`, `.venv/`, `_opam/`, `_build/`, `_cargo/`, `test/`, `tests/`, `testsuite/`, `*_test.go`.
 - **Generated files:** findings in [generated files](../linterConventions/README.md#generated-files) are dropped, as in step 2.
 - **Project configuration is ignored:** the project's `.semgrepignore` and rule files (e.g. `.semgrep.yml`) are not read.
@@ -161,8 +165,9 @@ Step 3 writes into the run folder of step 2: `OUTPUT_DIR/<project>/<date_time>Z/
 | `summary.json` | One entry per tool: version, commands, exit codes, status, duration, rule sets or quality profiles, findings per severity and category, SonarQube's metrics and details (plugin and scanner versions, duplicated files, web interface link), notes |
 | `findings.json` | Findings of both tools: tool, rule set, rule, severity (`error`/`warning`/`note`) and the tool's severity, message, language, file, start and end position, category, subcategory, CWE, OWASP, confidence, likelihood, impact, fingerprint |
 | `opengrep/` | OpenGrep's JSON and SARIF reports, stdout/stderr |
+| `taint/` | The taint analysis after IRIS (extracted APIs, labels, generated rules, `summary.json`), see [docs/taintAnalysis/README.md](../taintAnalysis/README.md#results) |
 | `sonarqube/sonar-project.properties` | The parameters of the CLI scanner |
 | `sonarqube/*.stdout.txt`, `*.stderr.txt` | Logs of the Java build and the scanner |
 | `sonarqube/api/` | Web API answers: issues, hotspots, project metrics, metrics and duplications per file, rule metadata, quality profiles, plugins, processing task |
 
-OpenGrep's severities map as `ERROR` → `error`, `WARNING` → `warning`, `INFO` → `note`. Its rule ids are shortened by the image path, e.g. `python.flask.security.injection.subprocess-injection`.
+OpenGrep's severities map as `ERROR` → `error`, `WARNING` → `warning`, `INFO` → `note`. Its rule ids are shortened by the image path, e.g. `python.flask.security.injection.subprocess-injection`; the generated taint rules keep their own ids (`<language>.<cwe>`, e.g. `java.cwe-89`) and have the rule set `llm-taint`.

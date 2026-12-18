@@ -15,7 +15,7 @@ from scheduler.static_analysis import run_static_analysis
 NOW = datetime(2026, 11, 11, 12, 0, 0)
 FIXTURE = Path(__file__).parent / "fixtures" / "opengrep" / "opengrep.json"
 IMAGE_VERSIONS = {
-    "opengrep": "1.33.1",
+    "opengrep": "2.2.0",
     "ruleset:opengrep-rules": "f1d2b562b414783763fd02a6ed2736eaed622efa",
     "ruleset:semgrep-rules": "a5ad1714f00c9f7fde980cab0ea1d6dc6d414fd2",
 }
@@ -83,7 +83,7 @@ def test_opengrep_run(make_project, tmp_path):
 
     assert result.complete
     (run,) = result.tool_runs
-    assert (run.tool, run.status, run.version) == ("opengrep", Status.PARTIAL, "1.33.1")  # broken.c
+    assert (run.tool, run.status, run.version) == ("opengrep", Status.PARTIAL, "2.2.0")  # broken.c
     assert len(run.findings) == 6 and run.rules_run == 433 and run.files_scanned == 5
 
     call = runner.calls[0]
@@ -94,13 +94,14 @@ def test_opengrep_run(make_project, tmp_path):
         "/opt/code-analysis/opengrep/rulesets/opengrep-rules/python",
     ]
     assert "--taint-intrafile" in command and "--disable-version-check" in command
+    # OpenGrep's built-in ignore list instead of the project's .semgrepignore.
+    assert command[command.index("--semgrepignore-filename") + 1] == ".code-analysis-no-semgrepignore"
+    assert "--enable-interfile" not in command  # only with generated taint rules
     assert command[-1] == "." and call["workdir"] == project
     assert call["read_only"] == [project]  # the project can't be changed
     assert call["mounts"] == [tmp_path / "run" / "step3-static-analysis"]
     assert call["network"] == "none"
-    assert call["env"] == {
-        "SEMGREP_R2C_INTERNAL_EXPLICIT_SEMGREPIGNORE": "/opt/code-analysis/opengrep/default.semgrepignore"
-    }
+    assert call["env"] is None
 
     step = tmp_path / "run" / "step3-static-analysis"
     summary = json.loads((step / "summary.json").read_text())

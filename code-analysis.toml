@@ -66,6 +66,30 @@ TypeScript = ["javascript", "typescript"]
 Python = ["python"]
 Rust = ["rust"]
 
+# Taint analysis after IRIS (step 3, docs/taintAnalysis/README.md): the tool
+# extracts the APIs the project calls, the reasoning model ([llm.reasoning];
+# own values in [llm.reasoning.taint]) labels them per CWE as source, sink or
+# sanitizer, and OpenGrep runs the taint rules made from the labels, in
+# addition to the rule sets above. Outside [opengrep], so a change here needs
+# no rebuild of the image.
+[taint]
+enabled = true
+# CWEs of the CWE Top 25 2026 with a taint rule (untrusted source) in CodeQL or
+# semgrep-rules for one of the tool's languages; the selection and its reasons:
+# docs/taintAnalysis/cwe-selection.md (`uv run scheduler/tools/cwe_selection.py --check`).
+cwes = ["CWE-79", "CWE-78", "CWE-89", "CWE-94", "CWE-22", "CWE-502", "CWE-918"]
+# Taint categories of the OWASP Benchmark the tool is evaluated on (not in the
+# Top 25): only with them can the evaluation show whether the taint analysis
+# works there. [] turns them off; whether they stay on is decided after the
+# evaluation.
+benchmark_cwes = ["CWE-90", "CWE-643", "CWE-501"]
+# APIs the reasoning model labels per request (IRIS: 30 for external APIs);
+# fewer if they do not fit num_ctx.
+apis_per_request = 30
+# The generated rules follow taint across files (OpenGrep --enable-interfile);
+# the rule sets above stay within files.
+interfile = true
+
 # ---------------------------------------------------------------------------
 # Step 5: tests. Definition: docs/testAnalysis/README.md
 

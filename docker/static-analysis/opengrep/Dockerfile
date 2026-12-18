@@ -15,7 +15,7 @@ json.dump(data.get("opengrep", {}), open("/tmp/opengrep.json", "w"), indent=2, s
 FROM python:3.13.18-slim
 
 # The checksums below belong to this version (digests of the GitHub release assets).
-ARG OPENGREP_VERSION=1.33.1
+ARG OPENGREP_VERSION=2.2.0
 # Set by BuildKit: amd64 or arm64.
 ARG TARGETARCH
 
@@ -29,8 +29,8 @@ RUN apt-get update \
 
 # Self-contained release binary (no Python needed at run time).
 RUN case "${TARGETARCH}" in \
-        amd64) asset=opengrep_manylinux_x86; sha256=46e8133cc490f9f50518061590ce2f6be5a08afaeda034471c0ceda4b3899808 ;; \
-        arm64) asset=opengrep_manylinux_aarch64; sha256=d1433f63a90b8bc0b6ad4b498a13b372b856ce9a754a43484ba4920fe2d76dcf ;; \
+        amd64) asset=opengrep_linux_x86; sha256=c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74 ;; \
+        arm64) asset=opengrep_linux_aarch64; sha256=135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca ;; \
         *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o /usr/local/bin/opengrep \
@@ -38,14 +38,11 @@ RUN case "${TARGETARCH}" in \
     && echo "${sha256}  /usr/local/bin/opengrep" | sha256sum -c - \
     && chmod 755 /usr/local/bin/opengrep
 
-# OpenGrep's own default ignore list. The scheduler passes it explicitly, so
-# that a .semgrepignore of the analysed project (which would replace the
-# default list) is ignored.
-RUN mkdir -p /opt/code-analysis/opengrep \
-    && curl -fsSL -o /opt/code-analysis/opengrep/default.semgrepignore \
-        "https://raw.githubusercontent.com/opengrep/opengrep/v${OPENGREP_VERSION}/cli/src/semgrep/templates/.semgrepignore" \
-    && echo "e6acfd569980d21db340e98529dd632bc45d750c1b1f0c9784730e086f298bf5  /opt/code-analysis/opengrep/default.semgrepignore" \
-        | sha256sum -c -
+# OpenGrep 2.x has its default ignore list built in (src/targeting/Semgrepignore.ml).
+# The scheduler names an ignore file that no project has
+# (--semgrepignore-filename), so the project's .semgrepignore, which would
+# replace that list, is not read and the built-in list applies.
+RUN mkdir -p /opt/code-analysis/opengrep
 
 # The binary unpacks itself below $HOME on its first start (about 250 MB);
 # every RUN that starts it removes that copy again, so it stays out of the image.

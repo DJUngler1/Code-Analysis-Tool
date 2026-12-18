@@ -47,6 +47,7 @@ All settings are in one file, [`code-analysis.toml`](code-analysis.toml) in the 
 | Section | Step | Content |
 |---|---|---|
 | `[opengrep]`, `[opengrep.rulesets.<name>]` | 3 | Active rule sets and their definitions |
+| `[taint]`, `[llm.reasoning.taint]` | 3 | Taint analysis after IRIS: on or off, the CWEs, APIs per request, taint across files; the reasoning model's own values for it |
 | `[tests]`, `[tests.mutation]` | 5 | Network and time limit of the test runs; scope and time limit of mutation testing |
 | `[llm]`, `[llm.input]`, `[llm.prefilter]`, `[llm.reasoning]` | 6 | Ollama address, report language, areas; what the models see; the optional pre-filter (decision model) with its threshold; the reasoning model, which makes the decisions, with its parameters |
 | `[llm.threat_model]` | before 2, 6 | How a missing threat model is made (`create`: written by you from a template, the default, or drafted by the tool), how much documentation the draft reads, how much of it step 6 sees |
@@ -179,13 +180,14 @@ After the project is accepted, the tool runs a fixed formatter and linter per la
 
 After step 2, OpenGrep and SonarQube Community Build analyse the project in parallel, as defined in [docs/staticAnalysis/README.md](docs/staticAnalysis/README.md). Step 3 also runs when a tool of step 2 failed, and each tool runs even if the other fails.
 
-**OpenGrep** searches for vulnerabilities with rule sets.
+**OpenGrep** searches for vulnerabilities with rule sets, and with taint rules the tool makes for the project.
 - **Rules:** OpenGrep ships no rules. The rule sets are defined in `[opengrep.rulesets.<name>]` of [`code-analysis.toml`](code-analysis.toml), and `active` under `[opengrep]` lists the active ones:
   - `opengrep-rules`, the OpenGrep fork of the Semgrep rules;
   - `semgrep-rules`, Semgrep's current rules. Results produced with them must not be published (see [Licenses](docs/staticAnalysis/README.md#licenses)).
 
   To switch, edit `active` in that file and rebuild the OpenGrep image (`docker compose -f docker/docker-compose.yml --profile tools build opengrep`). Only active rule sets are downloaded. A new rule set needs an `[opengrep.rulesets.<name>]` entry. The rules are stored only in the local image, never in this repository.
-- **What it scans:** the working tree as step 2 left it, with the files git knows. OpenGrep's own default ignore list applies (e.g. `tests/`, `build/`, `vendor/`, `node_modules/`), and the project's `.semgrepignore` is ignored. With `--taint-intrafile`, OpenGrep follows data across functions within a file, not across files.
+- **Taint analysis after IRIS** ([docs/taintAnalysis/README.md](docs/taintAnalysis/README.md)): before the scan, the tool extracts the external APIs the project calls (with their type or module), the reasoning model of `[llm.reasoning]` labels them as sources, sinks or sanitizers for each CWE of `[taint]` (30 APIs per request, reasons only for the relevant ones), and the labels become OpenGrep taint rules (rule set `llm-taint`) that run in addition to the rule sets and follow data across files. Without Ollama, OpenGrep scans with the rule sets only and step 3 is incomplete. `[taint] enabled = false` turns it off.
+- **What it scans:** the working tree as step 2 left it, with the files git knows. OpenGrep's built-in default ignore list applies (e.g. `tests/`, `build/`, `vendor/`, `node_modules/`), and the project's `.semgrepignore` is ignored. With `--taint-intrafile`, the rules of the rule sets follow data across functions within a file; only the generated taint rules follow it across files (`--enable-interfile`, OpenGrep 2.2.0).
 - **How it runs:** in a fresh container of `code-analysis/opengrep`, without network and with the project mounted read-only, so it cannot change the code.
 
 **SonarQube** finds bugs, code smells, vulnerabilities and duplications, and measures the code (lines, complexity).
@@ -201,6 +203,7 @@ After step 2, OpenGrep and SonarQube Community Build analyse the project in para
 | `step3-static-analysis/summary.json` | Per tool: version, commands, exit codes, status (`ok`, `partial`, `failed`, `skipped`), duration, rule sets or quality profiles, findings per severity and category, SonarQube's metrics and duplicated files, notes |
 | `step3-static-analysis/findings.json` | Findings of both tools in one format: tool, rule set, rule, severity, message, language, file, position, category, CWE, OWASP, confidence, likelihood, impact |
 | `step3-static-analysis/opengrep/` | OpenGrep's JSON and SARIF reports, stdout/stderr |
+| `step3-static-analysis/taint/` | Taint analysis: extracted calls and APIs per language (`apis/`), the labels with their reasons and every request (`specs/`), the generated rules (`rules/`), `summary.json` (candidates, requests, labels per CWE, control count: how many calls the patterns of the labelled APIs match) |
 | `step3-static-analysis/sonarqube/` | SonarQube's scanner parameters and logs, and the Web API answers (`api/`: issues, hotspots, metrics, duplications, rules) |
 
 **Docker socket on Linux:** the scheduler needs the group of `/var/run/docker.sock` to start containers. The default (991) fits Docker Desktop. On Linux, set `DOCKER_SOCKET_GID` in `docker/.env` to the output of `stat -c %g /var/run/docker.sock`; the tool prints the right value if it is wrong.
@@ -288,7 +291,7 @@ The container reaches Ollama at `http://host.docker.internal:11434` (change it w
 
 ### Network
 
-All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates, NuGet packages, or Maven and Gradle dependencies for the builds of C# and Java). The OpenGrep container of step 3 has no network: its rules are part of the image. The SonarQube scanners use the network to reach the server (`http://sonarqube:9000`) and, for builds, the dependencies. The SonarQube server is published only on `127.0.0.1:9000`. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
+All containers join the bridge network `code-analysis-net`, including the linter/formatter containers of step 2 (they download dependencies, e.g. crates, NuGet packages, or Maven and Gradle dependencies for the builds of C# and Java). The OpenGrep container of step 3 has no network: its rules are part of the image or generated in the run folder. The taint specification of step 3 reaches Ollama from the scheduler, like step 6. The SonarQube scanners use the network to reach the server (`http://sonarqube:9000`) and, for builds, the dependencies. The SonarQube server is published only on `127.0.0.1:9000`. The containers of step 4 use the network to resolve dependencies and to query OSV.dev, deps.dev and the registries. In step 5, only the download of the dependencies has network; the tests themselves run without it (`--network none`) unless `[tests]` in `code-analysis.toml` allows it.
 
 ### Development
 
@@ -299,7 +302,7 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-Step 6 is tested with a fake Ollama. The integration tests of steps 2 to 5 run the real tool images and are skipped by default; those of steps 4 and 5 need internet access. The SonarQube tests also need the running server (`up -d`) and `SONARQUBE_ADMIN_PASSWORD` (environment or `docker/.env`). They need a folder that Docker can mount; on macOS the temporary folder is not shared, so use one below your home folder:
+Step 6 and the taint specification of step 3 are tested with a fake Ollama. The integration tests of steps 2 to 5 run the real tool images and are skipped by default; those of steps 4 and 5 need internet access. The SonarQube tests also need the running server (`up -d`) and `SONARQUBE_ADMIN_PASSWORD` (environment or `docker/.env`). They need a folder that Docker can mount; on macOS the temporary folder is not shared, so use one below your home folder:
 
 ```sh
 CODE_ANALYSIS_DOCKER_TEST_DIR=~/code-analysis-results/_itest .venv/bin/pytest -m docker

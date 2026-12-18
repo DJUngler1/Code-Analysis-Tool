@@ -1,0 +1,331 @@
+# The CWEs of the taint analysis (step 3) and what the prompt tells the reasoning model about them.
+# DRAFT (2026-12-18), to be reviewed: the examples were chosen by hand, one per label and language, in the
+# notation of the candidates (owner.method; "(x.f()).m": m called on the return value of x.f; "<init>": a
+# constructor; for JavaScript "module.default": the module called itself). IRIS gives 3-4 examples per CWE
+# (Li et al., ICLR 2025, p. 20); here: a source, a sink, a sanitizer where a common one exists, and an API
+# that is none of them. A language without examples gets none in its prompt.
+# Name and description: MITRE CWE REST API (cwe-api.mitre.org/api/v1/cwe/weakness), read on 2026-12-18.
+# Group and languages: docs/taintAnalysis/cwe-selection.md (scheduler/tools/cwe_selection.py).
+
+[[cwe]]
+id = "CWE-79"
+name = "Improper Neutralization of Input During Web Page Generation"
+description = "The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page that is served to other users."
+group = "top25"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "Microsoft.AspNetCore.Http.HttpResponse.WriteAsync, argument 0"
+sanitizer = "System.Net.WebUtility.HtmlEncode"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "(javax.servlet.http.HttpServletResponse.getWriter()).println, argument 0"
+sanitizer = "org.owasp.encoder.Encode.forHtml"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "document.write, argument 0"
+sanitizer = "dompurify.sanitize"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "express.Response.send, argument 0"
+sanitizer = "escape-html.default"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "flask.make_response, argument 0"
+sanitizer = "markupsafe.escape"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+sink = "actix_web::HttpResponseBuilder.body, argument 0"
+sanitizer = "html_escape.encode_text"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-78"
+name = "Improper Neutralization of Special Elements used in an OS Command"
+description = "The product constructs all or part of an OS command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended OS command before it is sent to a downstream component."
+group = "top25"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "System.Diagnostics.Process.Start, argument 0"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "java.lang.Runtime.exec, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "child_process.exec, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "child_process.execSync, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "os.system, argument 0"
+sanitizer = "shlex.quote"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+sink = "std::process::Command.new, argument 0"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-89"
+name = "Improper Neutralization of Special Elements used in an SQL Command"
+description = "The product constructs all or part of an SQL command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended SQL command when it is sent to a downstream component. Without sufficient removal or quoting of SQL syntax in user-controllable inputs, the generated SQL query can cause those inputs to be interpreted as SQL instead of ordinary user data."
+group = "top25"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "System.Data.SqlClient.SqlCommand.<init>, argument 0"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "java.sql.Statement.executeQuery, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "(mysql.createConnection()).query, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "pg.Pool.query, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "((sqlite3.connect()).cursor()).execute, argument 0"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+sink = "rusqlite::Connection.execute, argument 0"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-94"
+name = "Improper Control of Generation of Code"
+description = "The product constructs all or part of a code segment using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the syntax or behavior of the intended code segment."
+group = "top25"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "Microsoft.CodeAnalysis.CSharp.Scripting.CSharpScript.EvaluateAsync, argument 0"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "javax.script.ScriptEngine.eval, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "global.eval, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "vm.runInNewContext, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "builtins.exec, argument 0"
+none = "builtins.len"
+
+[[cwe]]
+id = "CWE-22"
+name = "Improper Limitation of a Pathname to a Restricted Directory"
+description = "The product uses external input to construct a pathname that is intended to identify a file or directory that is located underneath a restricted parent directory, but the product does not properly neutralize special elements within the pathname that can cause the pathname to resolve to a location that is outside of the restricted directory."
+group = "top25"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "System.IO.File.ReadAllText, argument 0"
+sanitizer = "System.IO.Path.GetFileName"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "java.io.File.<init>, argument 0"
+sanitizer = "org.apache.commons.io.FilenameUtils.getName"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "fs.readFileSync, argument 0"
+sanitizer = "path.basename"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "fs.createReadStream, argument 0"
+sanitizer = "path.basename"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "builtins.open, argument 0"
+sanitizer = "werkzeug.utils.secure_filename"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+sink = "std::fs.read_to_string, argument 0"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-502"
+name = "Deserialization of Untrusted Data"
+description = "The product deserializes untrusted data without sufficiently ensuring that the resulting data will be valid."
+group = "top25"
+languages = ["Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "java.io.ObjectInputStream.<init>, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "node-serialize.unserialize, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "js-yaml.load, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "pickle.loads, argument 0"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-918"
+name = "Server-Side Request Forgery"
+description = "The web server receives a URL or similar request from an upstream component and retrieves the contents of this URL, but it does not sufficiently ensure that the request is being sent to the expected destination."
+group = "top25"
+languages = ["Java", "JavaScript", "TypeScript", "Python", "Rust"]
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "java.net.URL.<init>, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "axios.get, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "global.fetch, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "requests.get, argument 0"
+none = "builtins.len"
+
+[cwe.examples."Rust"]
+source = "std::env.var"
+sink = "reqwest.get, argument 0"
+none = "std::string::String.len"
+
+[[cwe]]
+id = "CWE-90"
+name = "Improper Neutralization of Special Elements used in an LDAP Query"
+description = "The product constructs all or part of an LDAP query using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended LDAP query when it is sent to a downstream component."
+group = "benchmark"
+languages = ["C#", "Java", "Python"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "System.DirectoryServices.DirectorySearcher.<init>, argument 0"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "javax.naming.directory.DirContext.search, argument 1"
+sanitizer = "org.owasp.esapi.Encoder.encodeForLDAP"
+none = "java.lang.String.trim"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "(ldap.initialize()).search_s, argument 2"
+sanitizer = "ldap.filter.escape_filter_chars"
+none = "builtins.len"
+
+[[cwe]]
+id = "CWE-501"
+name = "Trust Boundary Violation"
+description = "The product mixes trusted and untrusted data in the same data structure or structured message."
+group = "benchmark"
+languages = ["Java"]
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "(javax.servlet.http.HttpServletRequest.getSession()).setAttribute, argument 1"
+none = "java.lang.String.trim"
+
+[[cwe]]
+id = "CWE-643"
+name = "Improper Neutralization of Data within XPath Expressions"
+description = "The product uses external input to dynamically construct an XPath expression used to retrieve data from an XML database, but it does not neutralize or incorrectly neutralizes that input."
+group = "benchmark"
+languages = ["C#", "Java", "JavaScript", "TypeScript", "Python"]
+
+[cwe.examples."C#"]
+source = "System.Console.ReadLine"
+sink = "System.Xml.XmlNode.SelectNodes, argument 0"
+none = "System.String.Trim"
+
+[cwe.examples."Java"]
+source = "javax.servlet.http.HttpServletRequest.getParameter"
+sink = "javax.xml.xpath.XPath.evaluate, argument 0"
+none = "java.lang.String.trim"
+
+[cwe.examples."JavaScript"]
+source = "URLSearchParams.get"
+sink = "xpath.select, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."TypeScript"]
+source = "express.Request.get"
+sink = "xpath.select, argument 0"
+none = "JSON.stringify"
+
+[cwe.examples."Python"]
+source = "flask.request.args.get"
+sink = "(lxml.etree.parse()).xpath, argument 0"
+none = "builtins.len"

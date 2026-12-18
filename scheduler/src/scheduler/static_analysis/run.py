@@ -9,9 +9,13 @@ folder of step 2:
     summary.json      one entry per tool: version, command, status, rule sets, ...
     findings.json     normalized findings of all tools
     opengrep/         OpenGrep's JSON and SARIF reports, stdout/stderr
+    taint/            taint analysis after IRIS: extracted APIs, labels of the reasoning model, generated rules
+                      (scheduler/taint/run.py)
     sonarqube/        SonarQube: scanner parameters and logs, Web API answers (api/)
 
 OpenGrep and SonarQube run in parallel; a tool that fails doesn't stop the other.
+Before its scan, the OpenGrep thread extracts the APIs of the project and lets
+the reasoning model label them (entries api-extraction and taint-specification).
 """
 
 from __future__ import annotations
@@ -31,14 +35,25 @@ from scheduler.config import Settings
 from scheduler.linting.docker import DockerError, DockerRunner, ToolRunner
 from scheduler.linting.model import Status
 from scheduler.linting.run import mount_root
-from scheduler.static_analysis import opengrep, sonarqube
+from scheduler.static_analysis import sonarqube
 from scheduler.static_analysis.context import AnalysisContext
 from scheduler.static_analysis.model import AnalysisResult, AnalysisRun
 
 STEP_DIR = "step3-static-analysis"
-# Label, tool name (summary.json) and implementation; they run in parallel.
-TOOLS: tuple[tuple[str, Callable[[AnalysisContext], AnalysisRun]], ...] = (
-    ("OpenGrep", opengrep.run_opengrep),
+# Label and implementation; they run in parallel. An implementation returns one run or several (OpenGrep: the
+# taint analysis before the scan).
+Tool = Callable[[AnalysisContext], AnalysisRun | list[AnalysisRun]]
+
+
+def run_opengrep_with_taint(ctx: AnalysisContext) -> list[AnalysisRun]:
+    # Imported here: scheduler.taint uses step 6's Ollama client, whose package imports this one.
+    from scheduler.taint.run import run_opengrep_with_taint as run
+
+    return run(ctx)
+
+
+TOOLS: tuple[tuple[str, Tool], ...] = (
+    ("OpenGrep", run_opengrep_with_taint),
     ("SonarQube", sonarqube.run_sonarqube),
 )
 
@@ -54,6 +69,7 @@ def run_static_analysis(
     tools: Sequence[str] | None = None,
     sonar_api: Callable | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    ollama: Callable[[str], object] | None = None,
 ) -> AnalysisResult:
     """Run the tools of step 3 in parallel; `tools` selects some by label (tests)."""
     started = now()
@@ -84,29 +100,33 @@ def run_static_analysis(
         out=locked_out,
         sonar_api=sonar_api,
         sleep=sleep,
+        ollama=ollama,
     )
     selected = [(label, body) for label, body in TOOLS if tools is None or label in tools]
     with ThreadPoolExecutor(max_workers=len(selected) or 1) as pool:
         futures = [pool.submit(_run_tool, ctx, label, body) for label, body in selected]
-        result.tool_runs = [future.result() for future in futures]
+        result.tool_runs = [run for future in futures for run in future.result()]
     _write_results(result, acceptance, started, now())
     return result
 
 
-def _run_tool(ctx: AnalysisContext, label: str, body: Callable[[AnalysisContext], AnalysisRun]) -> AnalysisRun:
+def _run_tool(ctx: AnalysisContext, label: str, body: Tool) -> list[AnalysisRun]:
     ctx.out(f"  {label:<22} running ...")
     started = time.monotonic()
     try:
-        run = body(ctx)
+        result = body(ctx)
     except Exception as exc:  # noqa: BLE001 – a broken tool must not stop the others
         (ctx.step_dir / f"{label.lower()}-internal-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-        run = AnalysisRun(tool=label.lower(), status=Status.FAILED, notes=[f"internal error: {exc}"])
-    if not run.duration_seconds:
-        run.duration_seconds = round(time.monotonic() - started, 1)
-    ctx.out(f"  {label:<22} {describe(run)}")
-    for note in run.notes:
-        ctx.out(f"  {'':<22}   note: {note}")
-    return run
+        result = AnalysisRun(tool=label.lower(), status=Status.FAILED, notes=[f"internal error: {exc}"])
+    runs = result if isinstance(result, list) else [result]
+    if len(runs) == 1 and not runs[0].duration_seconds:
+        runs[0].duration_seconds = round(time.monotonic() - started, 1)
+    for run in runs:
+        name = label if run.tool == label.lower() else run.tool
+        ctx.out(f"  {name:<22} {describe(run)}")
+        for note in run.notes:
+            ctx.out(f"  {'':<22}   note: {note}")
+    return runs
 
 
 def describe(run: AnalysisRun) -> str:
