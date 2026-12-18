@@ -98,6 +98,7 @@ class ReasoningConfig:
     top_p: float = 0.95
     top_k: int | None = None  # None (key not set): not sent, Ollama's or the model's default applies
     min_p: float | None = None  # None: not sent, the model's default applies
+    presence_penalty: float | None = None  # None: not sent, the model's default applies; -2.0 to 2.0
     seed: int = 42
     num_ctx: int = 16384
     num_predict: int = 6144
@@ -108,7 +109,7 @@ class ReasoningConfig:
         """Ollama's generation options for /api/chat."""
         options = {"temperature": self.temperature, "top_p": self.top_p, "seed": self.seed,
                    "num_ctx": self.num_ctx, "num_predict": self.num_predict}
-        for name in ("top_k", "min_p"):  # only sent when set
+        for name in ("top_k", "min_p", "presence_penalty"):  # only sent when set
             if getattr(self, name) is not None:
                 options[name] = getattr(self, name)
         return options
@@ -261,6 +262,7 @@ def _reasoning(table: dict, path: Path | None, name: str, defaults: ReasoningCon
     _known_keys(settings, tuple(item.name for item in fields(ReasoningConfig)), path, name)
     min_p = settings.get("min_p", defaults.min_p)
     top_k = settings.get("top_k", defaults.top_k)
+    presence_penalty = settings.get("presence_penalty", defaults.presence_penalty)
     num_ctx = whole_number(settings, "num_ctx", defaults.num_ctx, path, name, minimum=2048)
     num_predict = whole_number(settings, "num_predict", defaults.num_predict, path, name, minimum=256)
     if num_predict >= num_ctx:
@@ -274,6 +276,8 @@ def _reasoning(table: dict, path: Path | None, name: str, defaults: ReasoningCon
         top_p=number(settings, "top_p", defaults.top_p, path, name, maximum=1.0),
         top_k=None if top_k is None else whole_number({"top_k": top_k}, "top_k", 1, path, name, minimum=1),
         min_p=None if min_p is None else number({"min_p": min_p}, "min_p", 0.0, path, name, maximum=1.0),
+        presence_penalty=None if presence_penalty is None else number(
+            {"presence_penalty": presence_penalty}, "presence_penalty", 0.0, path, name, minimum=-2.0, maximum=2.0),
         seed=whole_number(settings, "seed", defaults.seed, path, name),
         num_ctx=num_ctx,
         num_predict=num_predict,

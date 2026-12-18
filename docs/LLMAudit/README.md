@@ -80,6 +80,7 @@ The endpoint has no generation options ("generation controls are not supported")
 | `think` | `true` | Reasoning before the answer: `true`, `false` or a level of the model, e.g. `"low"`, `"medium"`, `"high"` for gpt-oss (the values `/api/show` lists under `thinking.values`). A model that cannot switch reasoning off uses its lowest level for `false`; an unknown level gives the model's default |
 | `temperature`, `top_p`, `seed` | 0.6, 0.95, 42 | Generation options; set them to what the model's publisher recommends (e.g. 1.0 and 1.0 for gpt-oss) |
 | `top_k`, `min_p` | not set | Only the k most likely tokens / tokens above this probability relative to the most likely one; not set: not sent, Ollama's or the model's default applies (useful when the publisher recommends no value) |
+| `presence_penalty` | not set | Lowers the probability of every token that has already appeared, by a fixed amount (-2.0 to 2.0). Reduces endless repetition in the reasoning; not set: not sent, the model's default applies (Qwen3.5 recommends 1.5 for reasoning) |
 | `num_ctx`, `num_predict` | 16384, 6144 | Context window and the maximum number of tokens to generate (`num_predict` must be smaller) |
 | `findings_per_request` | 1 | Findings (or groups) decided per request, fewer if they do not fit the context window. With 1 the model concentrates on one finding; more is faster |
 | `chars_per_token` | 2.5 | Estimate the tool uses to fit findings into `num_ctx − num_predict`; lower is safer |
@@ -322,3 +323,4 @@ The rules in the decision prompts were written for a decision model that only ch
 **All prompts:** the data first (`{{ITEM}}`, `{{ENTRIES}}`, `{{FACTS}}`), the task after it. With a long input, a model follows the instruction at the end more reliably.
 
 The security and code quality prompts are based on the first prompts of this step (`docs/LLMAudit/prompts/`, in the git history up to commit `911ecab`); counting and grouping were moved from the prompts into the tool.
+

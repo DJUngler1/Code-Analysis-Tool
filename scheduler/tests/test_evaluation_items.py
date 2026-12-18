@@ -254,6 +254,19 @@ def test_top_k_and_min_p_are_only_sent_when_set(tmp_path):
     assert loaded.reasoning_for("security").options()["min_p"] == 0.05
 
 
+def test_presence_penalty_is_only_sent_when_set(tmp_path):
+    config = tmp_path / "code-analysis.toml"
+    config.write_text("[llm.reasoning]\ntemperature = 1.0\n")
+    assert "presence_penalty" not in load_config(config).reasoning.options()
+    config.write_text("[llm.reasoning]\npresence_penalty = 1.5\n[llm.reasoning.security]\npresence_penalty = 0.0\n")
+    loaded = load_config(config)
+    assert loaded.reasoning.options()["presence_penalty"] == 1.5
+    assert loaded.reasoning_for("security").options()["presence_penalty"] == 0.0
+    config.write_text("[llm.reasoning]\npresence_penalty = 2.5\n")
+    with pytest.raises(ConfigError, match="presence_penalty"):
+        load_config(config)
+
+
 # --- [llm.input] strip_comments ---
 
 
