@@ -211,8 +211,8 @@ def test_the_audit_lists_every_finding_the_pre_filter_dropped(tmp_path):
     assert result.complete, result.errors
     text = (run / "audit.md").read_text()
     for expected in (", 7 vom Vorfilter verworfen, ", "<summary>Vom Vorfilter verworfen (7)</summary>",
-                     "| opengrep / c.raptor-typos | note | 4 | src/app.py:1 (+3 weitere) | 0.85 |",
-                     "<summary>opengrep / c.raptor-typos: 4 Befunde</summary>\n\n- `src/app.py`: 1, 3\n"
+                     "| opengrep | note | 4 | src/app.py:1 (+3 weitere) | 0.85 |",
+                     "<summary>opengrep: 4 Befunde</summary>\n\n- `src/app.py`: 1, 3\n"
                      "- `tests/test_app.py`: 1, 3\n",
                      "<summary>tomcat-embed-core: 3 Befunde</summary>\n\n- 9.0.1 (D-0004)\n- 9.0.1 (D-0005)\n"):
         assert expected in text, expected
@@ -378,8 +378,9 @@ def test_audit_content(tmp_path):
     for expected in ("# Code analysis audit: project", "| 6 – LLM evaluation | complete |",
                      "- Security: 3 REAL findings (1 error, 1 high, 1 medium) of 6 findings; 1 filtered, "
                      "2 duplicates merged.",
-                     "| E-002 | error | 1 | Title of S-0001 | src/app.py:4 | Reason for S-0001. | Fix S-0001. |",
-                     "| E-001 | high | 1 | Title of D-0001 | lodash@4.17.20 | Reason for D-0001. | Fix D-0001. |",
+                     "| E-002 | error | 1 | CWE-89 | Title of S-0001 | src/app.py:4 | Reason for S-0001. "
+                     "| Fix S-0001. |",
+                     "| E-001 | high | 1 | – | Title of D-0001 | lodash@4.17.20 | Reason for D-0001. | Fix D-0001. |",
                      "- To review: 3 decisions with a review hint, 0 without a valid answer.",
                      "<summary>Filtered (1)</summary>", "```diff\n@@ -1,3 +1,3 @@",
                      "| Python (requirements.txt) | coverage.py | ok | 60.0% | – |",
@@ -398,6 +399,39 @@ def test_audit_content(tmp_path):
     assert [entry["id"] for entry in audit["review"]] == ["E-004", "G-003", "E-001"]
 
 
+def test_the_audit_names_no_rule_of_opengrep(tmp_path):
+    """The audit may be passed on: OpenGrep findings by CWE and OWASP, without the id and message of their rule."""
+    run = make_run(tmp_path)
+    add_quality_findings(run)
+    findings_file = run / "step3-static-analysis" / "findings.json"
+    findings = read(findings_file)
+    findings[0]["owasp"] = ["A03:2021 - Injection"]  # python.sql-injection, merged with SonarQube's S3649
+    findings_file.write_text(json.dumps(findings))
+    config = tmp_path / "code-analysis.toml"
+    config.write_text('[llm]\nareas = ["security", "code_quality", "test_quality"]\n')
+    result, _, _ = evaluate(run, settings=settings_for(config))
+    assert result.complete, result.errors
+    text = (run / "audit.md").read_text()
+    data = (run / "audit.json").read_text()
+    opengrep = [finding for finding in findings if finding["tool"] == "opengrep"]
+    for finding in opengrep:
+        assert finding["rule"] not in text + data, finding["rule"]
+        assert finding["message"] not in text + data, finding["message"]
+    # The reports of step 6 keep everything.
+    reports = "".join((run / "step6-llm-evaluation" / area / "report.json").read_text()
+                      for area in ("security", "code_quality"))
+    assert all(finding["rule"] in reports for finding in opengrep)
+    for expected in ("| E-002 | error | 1 | CWE-89, A03:2021 | Title of S-0001 |",
+                     "| sonarqube / python:S1192 (maintainability) |",  # other tools keep their rules
+                     "| opengrep (Best-Practice) |",
+                     "- Findings of opengrep are named by CWE and OWASP, without the id and message of their rule"):
+        assert expected in text, expected
+    entry = next(entry for entry in read(run / "audit.json")["areas"]["security"]["report"]["entries"]
+                 if entry["entry_id"] == "E-002")
+    assert entry["identifiers"]["rule_ids"] == [] and entry["message"] is None
+    assert entry["identifiers"]["cwe"] == ["CWE-89"] and entry["identifiers"]["owasp"] == ["A03:2021"]
+
+
 def test_security_groups_in_the_audit(tmp_path):
     run = make_run(tmp_path)
     add_security_groups(run)
@@ -406,18 +440,18 @@ def test_security_groups_in_the_audit(tmp_path):
     text = (run / "audit.md").read_text()
     for expected in ("### REAL findings (9)",
                      # The reason of a group is that of one finding; its location says which one.
-                     "| E-004 | medium | 3 | Title of D-0004 | tomcat-embed-core@9.0.1 | tomcat-embed-core@9.0.1: "
-                     "Reason for D-0004. | Fix D-0004. |",
-                     "| E-006 | note | 2 | Title of S-0004 | src/app.py:1 (+1 more) | src/app.py:1: Reason for S-0004. "
-                     "| Fix S-0004. |",
+                     "| E-004 | medium | 3 | – | Title of D-0004 | tomcat-embed-core@9.0.1 | "
+                     "tomcat-embed-core@9.0.1: Reason for D-0004. | Fix D-0004. |",
+                     "| E-006 | note | 2 | – | Title of S-0004 | src/app.py:1 (+1 more) | src/app.py:1: Reason for "
+                     "S-0004. | Fix S-0004. |",
                      # Every finding of a group stays in the audit, as a collapsible list.
                      "<summary>E-004 – tomcat-embed-core: 3 findings</summary>",
                      "- GHSA-aaaa-0000-0001 (medium): 9.0.1 → 9.0.40",
-                     "<summary>E-006 – opengrep / c.raptor-typos: 2 findings in 1 file</summary>",
+                     "<summary>E-006 – opengrep: 2 findings in 1 file</summary>",
                      "- `src/app.py`: 1, 3",
                      "<summary>Filtered (3)</summary>",
                      "#### Locations of the filtered groups",
-                     "<summary>E-008 – opengrep / c.raptor-typos: 2 findings in 1 file</summary>",
+                     "<summary>E-008 – opengrep: 2 findings in 1 file</summary>",
                      "- `tests/test_app.py`: 1, 3",
                      # The fake gives a review hint for tests/: both findings of the group are listed.
                      "| Security | E-008 | NOISE | Title of S-0006 | tests/test_app.py:1 | Check S-0006. |",

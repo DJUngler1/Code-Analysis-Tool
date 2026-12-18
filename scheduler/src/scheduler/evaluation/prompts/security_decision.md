@@ -7,6 +7,17 @@ model decides every finding the pre-filter did not drop (security_prefilter.md)
 and writes the texts of the report with its decision (evaluation/decide.py).
 The tool reads the sections below; this introduction is not sent.
 
+**TODO for the user (18.12.2026):** The audit leaves out the rule ids and
+messages of OpenGrep findings (license of the rule sets, see
+docs/LLMAudit/README.md, "Final audit"), but the model sees both in
+`{{ITEM}}`, and its title, reason and recommendation go into the audit as
+written. Add an instruction to `## Answer` to describe the problem in its own
+words, without quoting the message or naming the rule id (CWE and OWASP are
+fine). Then test it: check a sample of the texts in audit.md against the
+messages in step3-static-analysis/findings.json.
+Note: the line "Keep labels, tool names, ids, rule ids ... unchanged" in
+`## Answer` asks for the rule ids so far; it has to say this differently.
+
 ## Context
 
 You triage the security related findings of static analysis and dependency checks for a software project. Each question shows one finding. Assign a label to it and write an answer.

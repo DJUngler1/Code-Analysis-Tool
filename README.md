@@ -285,7 +285,7 @@ To run step 6 again on an earlier run, e.g. after changing a prompt: `bin/code-a
 
 | Path | Content |
 |---|---|
-| `audit.md`, `audit.json` | The final audit: overview, key figures, security, code quality, test quality, review list, method and limits |
+| `audit.md`, `audit.json` | The final audit: overview, key figures, security, code quality, test quality, review list, method and limits. The only results that may be passed on: they name OpenGrep rules by CWE and OWASP only (license of the rule sets, `docs/LLMAudit/README.md`) |
 | `step6-llm-evaluation/summary.json` | Models, settings, per area: status, items, pre-filter, decisions, requests, durations, tokens |
 | `step6-llm-evaluation/<area>/` | `items.json`, `decisions.json` (label, reason, who decided), `report.json` and every request and answer (`requests/`: prefilter, decision, report) |
 

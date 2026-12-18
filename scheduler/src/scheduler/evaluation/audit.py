@@ -8,6 +8,14 @@ the pre-filter dropped are listed on their own (security). The review list has
 every decision the reasoning model gave a review hint for, and those without a
 valid answer (default label).
 
+The audit is the part of the results that may be passed on. It names the
+findings of OpenGrep by CWE and OWASP, without the id and message of their
+rule: the rule sets may not be passed on, not even in part (Semgrep Rules
+License v1.0: "including any portion of those rules"). Ids and messages stay in
+step3-static-analysis/findings.json and the reports of step 6. The texts of the
+reasoning model are used as written; its prompts must keep them free of rule
+ids and messages (TODO in the prompts).
+
 Runs at the end of step 6, and on its own for an evaluated run folder:
     python -m scheduler.evaluation.audit <run folder>
 Evaluations of earlier versions of the tool (with a re-check or labels by the
@@ -17,9 +25,12 @@ lacks their texts.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sys
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 from scheduler.evaluation.items import DEPENDENCIES_DIR, EVALUATION_DIR, LINT_DIR, STATIC_DIR, TESTS_DIR, read_json
@@ -32,6 +43,8 @@ STEPS = ((2, LINT_DIR), (3, STATIC_DIR), (4, DEPENDENCIES_DIR), (5, TESTS_DIR), 
 MODEL_ROLES = ("prefilter", "reasoning")
 AUDIT_MD = "audit.md"
 AUDIT_JSON = "audit.json"
+# Tools whose rules the audit names only by CWE and OWASP (see the module docstring).
+UNNAMED_RULE_TOOLS = frozenset({"opengrep"})
 
 TEXTS = {
     "en": {
@@ -107,6 +120,10 @@ TEXTS = {
         "threat_model_shortened": " (shortened to {limit} of {chars} characters)",
         "threat_model_missing": "No threat model: the security decisions were made without one.",
         "threat_model_text": "Threat model",
+        "weakness": "CWE / OWASP",
+        "rules_unnamed": "Findings of {tools} are named by CWE and OWASP, without the id and message of their rule: "
+                         "rule sets may not be passed on, not even in part. Ids and messages are in "
+                         "step3-static-analysis/findings.json and the reports of step 6.",
     },
     "de": {
         "title": "Code-Analyse-Audit", "overview": "1. Überblick", "key_figures": "2. Kennzahlen",
@@ -186,6 +203,10 @@ TEXTS = {
         "threat_model_missing": "Kein Bedrohungsmodell: Die Entscheidungen im Bereich Sicherheit entstanden "
                                 "ohne.",
         "threat_model_text": "Bedrohungsmodell",
+        "weakness": "CWE / OWASP",
+        "rules_unnamed": "Befunde von {tools} stehen mit CWE und OWASP, ohne ID und Meldung ihrer Regel: "
+                         "Regelsammlungen dürfen nicht weitergegeben werden, auch nicht in Teilen. IDs und "
+                         "Meldungen stehen in step3-static-analysis/findings.json und den Berichten von Schritt 6.",
     },
 }
 
@@ -210,7 +231,9 @@ def write_audit(run_dir: Path, evaluation: dict | None = None) -> Path:
 def build_audit(run_dir: Path, evaluation: dict) -> dict:
     run = read_json(run_dir / "run.json", {})
     settings = evaluation.get("settings") or {}
-    reports = {area: read_json(run_dir / STEP_DIR / area / "report.json", None) for area in AREAS}
+    weaknesses = Weaknesses.of_run(run_dir)
+    reports = {area: shareable(area, read_json(run_dir / STEP_DIR / area / "report.json", None), weaknesses)
+               for area in AREAS}
     status = {area["area"]: area for area in evaluation.get("areas", [])}
     steps = []
     for number, folder in STEPS:
@@ -241,8 +264,102 @@ def build_audit(run_dir: Path, evaluation: dict) -> dict:
             "input": settings.get("input") or {},
             "requests": _requests(evaluation),
             "errors": evaluation.get("errors", []),
+            "rules_unnamed": sorted(UNNAMED_RULE_TOOLS),
         },
     }
+
+
+class Weaknesses:
+    """CWE and OWASP of the findings of step 3 (findings.json), by finding id (S-0001) and by tool and rule."""
+
+    def __init__(self, findings: list[dict]):
+        self.by_id: dict[str, tuple[set[str], set[str]]] = {}
+        self.by_rule: dict[tuple, tuple[set[str], set[str]]] = defaultdict(lambda: (set(), set()))
+        for index, finding in enumerate(findings):
+            cwe, owasp = cwe_ids(finding.get("cwe")), owasp_ids(finding.get("owasp"))
+            self.by_id[f"S-{index + 1:04d}"] = (cwe, owasp)
+            rule = self.by_rule[(finding.get("tool"), finding.get("rule"))]
+            rule[0].update(cwe)
+            rule[1].update(owasp)
+
+    @classmethod
+    def of_run(cls, run_dir: Path) -> "Weaknesses":
+        findings = read_json(run_dir / STATIC_DIR / "findings.json", [])
+        return cls(findings if isinstance(findings, list) else [])
+
+    @staticmethod
+    def _names(pairs: Iterable[tuple[set[str], set[str]]]) -> dict[str, list[str]]:
+        pairs = list(pairs)
+        return {"cwe": sorted({cwe for pair in pairs for cwe in pair[0]}, key=_number_order),
+                "owasp": sorted({owasp for pair in pairs for owasp in pair[1]})}
+
+    def of_ids(self, ids: Iterable[str]) -> dict[str, list[str]]:
+        return self._names(self.by_id[source] for source in ids if source in self.by_id)
+
+    def of_rule(self, tool: str | None, rule: str | None) -> dict[str, list[str]]:
+        return self._names([self.by_rule[(tool, rule)]] if (tool, rule) in self.by_rule else [])
+
+
+def cwe_ids(values: Iterable[str] | None) -> set[str]:
+    """CWE-89 of "CWE-89: Improper Neutralization ..."; the names of CWE come from MITRE, not from a rule."""
+    return _ids(values, r"CWE-\d+")
+
+
+def owasp_ids(values: Iterable[str] | None) -> set[str]:
+    """A03:2021 of "A03:2021 - Injection"."""
+    return _ids(values, r"A\d{1,2}:\d{4}")
+
+
+def _ids(values: Iterable[str] | None, pattern: str) -> set[str]:
+    matches = (re.match(pattern, str(value), re.IGNORECASE) for value in values or [])
+    return {match.group(0).upper() for match in matches if match}
+
+
+def _number_order(cwe: str) -> tuple[int, str]:
+    digits = re.sub(r"\D", "", cwe)
+    return (int(digits) if digits else 0, cwe)
+
+
+def unnamed(tools: Iterable[str] | None) -> bool:
+    """Whether the audit leaves out the rule of a finding of these tools (a duplicate may come from several)."""
+    return any(tool in UNNAMED_RULE_TOOLS for tool in tools or [])
+
+
+def shareable(area: str, report: dict | None, weaknesses: Weaknesses) -> dict | None:
+    """A copy of a report without the ids and messages of the rules of UNNAMED_RULE_TOOLS, with CWE and OWASP of
+    every finding of step 3."""
+    if not report:
+        return report
+    report = copy.deepcopy(report)
+    if area == "security":
+        for entry in report.get("entries", []):
+            for finding in [entry, *(entry.get("findings") or [])]:
+                if not finding.get("package"):  # a finding of step 3, not of a package
+                    _shareable_static(finding, weaknesses)
+        for group in (report.get("prefiltered") or {}).get("groups", []):
+            if not group.get("package"):
+                group.update(weaknesses.of_ids(group.get("source_ids") or []))
+                if unnamed(group.get("tools")):
+                    group["rules"] = []
+    elif area == "code_quality":
+        for group in report.get("groups", []):
+            if unnamed([group.get("tool")]):
+                group.update(weaknesses.of_rule(group.get("tool"), group.get("rule_id")))
+                group["rule_id"] = None
+                group["messages"] = []
+    return report
+
+
+def _shareable_static(finding: dict, weaknesses: Weaknesses) -> None:
+    identifiers = finding.setdefault("identifiers", {})
+    names = weaknesses.of_ids(finding.get("source_ids") or [])
+    identifiers["cwe"] = sorted({*(identifiers.get("cwe") or []), *names["cwe"]}, key=_number_order)
+    identifiers["owasp"] = names["owasp"]
+    if unnamed(finding.get("tools")):
+        identifiers["rule_ids"] = []
+        finding["message"] = None
+        if "messages" in finding:
+            finding["messages"] = []
 
 
 def _requests(evaluation: dict) -> dict[str, int]:
@@ -357,9 +474,20 @@ def location(entry: dict) -> str:
     return f"{first.get('file')}:{first['line']}" if first.get("line") else str(first.get("file"))
 
 
+def weakness(names: dict) -> str:
+    """CWE and OWASP of a finding or group, e.g. "CWE-89, A03:2021"; empty without them."""
+    return ", ".join([*(names.get("cwe") or []), *(names.get("owasp") or [])])
+
+
+def rule_text(tools: list[str], rules: list[str], names: dict) -> str:
+    """Tools and rules; CWE and OWASP in place of the rules the audit leaves out."""
+    named = ", ".join(rules) or weakness(names)
+    return f"{', '.join(tools)} / {named}" if named else ", ".join(tools)
+
+
 def tool_rule(group: dict) -> str:
     """Tool and rule of a code quality group; for static analysis also the tool's category."""
-    text = f"{group.get('tool')} / {group.get('rule_id')}"
+    text = rule_text([str(group.get("tool"))], [group["rule_id"]] if group.get("rule_id") else [], group)
     return f"{text} ({group['category']})" if group.get("category") else text
 
 
@@ -472,17 +600,19 @@ def _security(audit: dict, t: dict) -> list[str]:
     other = [entry for entry in entries if entry["label"] != "REAL"]
     lines += [f"### {t['real_findings']} ({_finding_count(real)})", ""]
     if real:
-        lines += table([t["id"], t["severity"], t["findings"], t["title_col"], t["location"], t["reason"],
-                        t["recommendation"]],
-                       [[entry["entry_id"], entry.get("severity"), entry.get("count") or 1, entry.get("title"),
-                         security_where(entry, t), _security_reason(entry, t), entry.get("recommendation")]
-                        for entry in real])
+        lines += table([t["id"], t["severity"], t["findings"], t["weakness"], t["title_col"], t["location"],
+                        t["reason"], t["recommendation"]],
+                       [[entry["entry_id"], entry.get("severity"), entry.get("count") or 1,
+                         weakness(entry.get("identifiers") or {}), entry.get("title"), security_where(entry, t),
+                         _security_reason(entry, t), entry.get("recommendation")] for entry in real])
         lines.append("")
         lines += _security_locations(real, t["locations_of_real_groups"], t)
     if other:
-        filtered = table([t["id"], t["label"], t["findings"], t["title_col"], t["location"], t["reason"]],
-                         [[entry["entry_id"], entry["label"], entry.get("count") or 1, entry.get("title"),
-                           security_where(entry, t), _security_reason(entry, t)] for entry in other])
+        filtered = table([t["id"], t["label"], t["findings"], t["weakness"], t["title_col"], t["location"],
+                          t["reason"]],
+                         [[entry["entry_id"], entry["label"], entry.get("count") or 1,
+                           weakness(entry.get("identifiers") or {}), entry.get("title"), security_where(entry, t),
+                           _security_reason(entry, t)] for entry in other])
         lines += details(f"{t['filtered']} ({_finding_count(other)})",
                          filtered + [""] + _security_locations(other, t["locations_of_filtered_groups"], t))
         lines.append("")
@@ -505,7 +635,7 @@ def _prefiltered(prefiltered: dict, audit: dict, t: dict) -> list[str]:
     rows, lists = [], []
     for group in prefiltered["groups"]:
         findings, count = group["findings"], group["count"]
-        subject = group.get("package") or f"{', '.join(group['tools'])} / {', '.join(group.get('rules') or [])}"
+        subject = group.get("package") or rule_text(group["tools"], group.get("rules") or [], group)
         first = _prefiltered_place(findings[0])
         values = [finding["probability"] for finding in findings if finding["probability"] is not None]
         span = f"{min(values):.2f}" + (f"–{max(values):.2f}" if min(values) != max(values) else "") if values else None
@@ -560,9 +690,10 @@ def _security_locations(entries: list[dict], heading: str, t: dict) -> list[str]
             listed = [advisory_line(finding) for finding in entry.get("findings") or []]
         else:
             files = locations_by_file(entry.get("locations") or [])
-            rules = ", ".join(entry.get("identifiers", {}).get("rule_ids") or [])
+            identifiers = entry.get("identifiers") or {}
             summary = t["group_locations"].format(
-                id=entry["entry_id"], rule=f"{', '.join(entry.get('tools') or [])} / {rules}", count=count,
+                id=entry["entry_id"], rule=rule_text(entry.get("tools") or [], identifiers.get("rule_ids") or [],
+                                                     identifiers), count=count,
                 files=len(files), findings_word=t["finding_words"][count != 1],
                 files_word=t["file_words"][len(files) != 1])
             listed = [location_line(file) for file in files]
@@ -791,6 +922,8 @@ def _method(audit: dict, t: dict) -> list[str]:
                                                          requests=requests["requests"]))
     lines += _excerpt(method.get("input") or {}, audit, t)
     lines += _threat_model(audit.get("threat_model") or {}, t)
+    if method.get("rules_unnamed"):
+        lines.append(f"- {t['rules_unnamed'].format(tools=', '.join(method['rules_unnamed']))}")
     lines.append(f"- {t['method_labels']}")
     for error in method.get("errors", []):
         lines.append(f"- {error}")
