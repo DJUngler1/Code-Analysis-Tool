@@ -1,10 +1,5 @@
 # Taint specification (step 3b)
 
-DRAFT (2026-12-18), to be reviewed. After the prompt of IRIS for labelling external APIs (Li et al.,
-ICLR 2025, Listing 1, p. 15): system message with the task and the labels, user message with the
-CWE's description, few-shot examples (one per label and a negative one, A.3, p. 15) and a batch of
-APIs as CSV (30 per request, C.3, p. 20).
-
 Deviations from IRIS:
 - Labels: source, sink and sanitizer. IRIS asks for taint propagators instead of sanitizers (and does
   not use them later, A.2, p. 14); OpenGrep passes taint through calls by itself and uses sanitizers.

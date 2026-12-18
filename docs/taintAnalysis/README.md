@@ -51,6 +51,7 @@ For every call the tool records the file, line, kind (method, function, construc
 - Without a type checker the resolution is syntactic. A call on a value of unknown type (e.g. the parameter of an untyped callback, `res.send` in Express) is `unknown` and no candidate.
 - Field accesses are no calls: sources such as `req.query` or `request.args` (Python: the call `request.args.get` is a candidate) are not labelled. The rule sets still cover them.
 - C#: with several external `using` namespaces, a type keeps its simple name.
+- Parameters as sources are missing: in some frameworks the attacker's input is a parameter of the project's own function (Spring `@RequestParam`, `@PathVariable`; ASP.NET Core `[FromQuery]`; Flask routes `def view(name)`). Only calls are labelled, so these are not; the rule sets cover part of them. Fixed patterns per framework could add them, without the model.
 
 ## 3b: Taint specification
 
@@ -70,13 +71,15 @@ For every language and every CWE that applies to it (column "Languages" of the [
 **Deviations from IRIS:**
 - Sanitizers instead of taint propagators: IRIS asks for propagators but does not use them (A.2, p. 14); OpenGrep passes taint through calls by itself and uses sanitizers.
 - Only the relevant APIs in the answer, by id, with a reason; IRIS repeats every API and gives no reason.
-- One language per request; no internal APIs and no parameters of the project's own functions as sources (IRIS labels these too, with batches of 20).
-- **Sources apply to all CWEs of a language.** The model is asked per CWE, but a source is data an attacker controls whatever the CWE (a request parameter is a source for SQL injection as for XSS), so every rule of a language gets the sources labelled under any CWE. Sinks and sanitizers stay with their CWE. This makes the rules less dependent on the model naming the same source again in every batch.
+- One language per request; no internal APIs and no parameters of the project's own functions as sources (IRIS labels these too, with batches of 20, for libraries that others call, p. 14). OpenGrep follows the project's own code by itself, so internal sinks are not needed; and in applications, every parameter of a public function as a source would give many false positives.
+- **Sources apply to all CWEs of a language.** The model is asked per CWE, but a source is data an attacker controls whatever the CWE (a request parameter is a source for SQL injection as for XSS), so every rule of a language gets the sources labelled under any CWE. Sinks and sanitizers stay with their CWE. This makes the rules less dependent on the model naming the same source again in every batch; the model needs no more time for it, only OpenGrep checks more sources. Decided on 2026-12-18; to be revisited only if exactly this causes many false positives or noise in the evaluation.
 - IRIS checks the paths of the findings with the model afterwards (contextual analysis); in this tool step 6 does that.
 
 **Few-shot examples** are in `cwes.toml`, per CWE and language (draft of 2026-12-18, to be reviewed). For CWEs that do not apply to a language (e.g. CWE-94 in Rust) there are none.
 
 ## 3c: Rules
+
+The rules are written by the tool, not by the model: fixed code with a template (`scheduler/src/scheduler/taint/rules.py`). The model gives only the label and, for sinks, the arguments (`sink_args`); type or module, method, number of arguments and `returned_by` come from the extraction, and OpenGrep follows the data flow in the scan. IRIS likewise lets the model only label and puts the specifications into a CodeQL query per CWE (p. 5–6). So the rules are always valid, alike in structure, and every rule traces back to single labels.
 
 One rule per language and CWE with at least one source and one sink, id `<language>.<cwe>` (e.g. `java.cwe-89`), `mode: taint`, severity `ERROR`, metadata `category: security`, `subcategory: [vuln]`, `cwe`, `confidence: MEDIUM` and the labelled APIs. In step 6 the findings land in the security area with no other change.
 
